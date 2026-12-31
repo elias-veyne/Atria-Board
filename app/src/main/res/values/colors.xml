@@ -1,0 +1,12 @@
+<resources>
+    <color name="ic_launcher_background">#1A1F24</color>
+    <color name="kb_bg">#1B1F23</color>
+    <color name="kb_key">#2E343B</color>
+    <color name="kb_key_special">#3A414A</color>
+    <color name="kb_key_accent">#8AB4F8</color>
+    <color name="kb_key_text">#E8EAED</color>
+    <color name="kb_key_hint">#9AA0A6</color>
+    <color name="kb_popup_bg">#3A414A</color>
+    <color name="kb_popup_text">#FFFFFF</color>
+    <color name="kb_suggestion_text">#E8EAED</color>
+</resources>

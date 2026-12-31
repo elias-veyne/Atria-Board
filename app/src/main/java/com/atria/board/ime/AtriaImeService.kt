@@ -1,0 +1,298 @@
+package com.atria.board.ime
+
+import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import android.widget.Toast
+import com.atria.board.R
+import com.atria.board.font.FontRepository
+import com.atria.board.keyboard.KeyboardListener
+import com.atria.board.keyboard.KeyboardMode
+import com.atria.board.keyboard.KeyboardView
+import com.atria.board.keyboard.SuggestionStripView
+import com.atria.board.theme.ThemeRepository
+
+class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.FontChangeListener {
+
+    private lateinit var root: LinearLayout
+    private lateinit var suggestionStrip: SuggestionStripView
+    private lateinit var keyboardView: KeyboardView
+    private lateinit var fontRepository: FontRepository
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onCreate() {
+        super.onCreate()
+        fontRepository = FontRepository.get(this)
+        fontRepository.addListener(this)
+    }
+
+    override fun onCreateInputView(): View {
+        val theme = ThemeRepository.current()
+
+        suggestionStrip = SuggestionStripView(this).apply {
+            setTheme(theme)
+            setTypeface(fontRepository.getActiveTypeface())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            )
+            onSettingsClick = { openKeyboardSettings() }
+            onSlotClick = { /* M1: no predictions */ }
+        }
+
+        keyboardView = KeyboardView(this).apply {
+            this.listener = this@AtriaImeService
+            setTheme(theme)
+            setKeyTypeface(fontRepository.getActiveTypeface())
+            setSpaceLabel(fontRepository.getActiveName())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(260)
+            )
+            hapticsEnabled = true
+        }
+
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(theme.keyboardBackground)
+            addView(suggestionStrip)
+            addView(keyboardView)
+        }
+
+        return root
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (!::keyboardView.isInitialized) return
+        keyboardView.syncEditorInfo(info)
+
+        // Ensure space label reflects current font (may have changed while IME was hidden)
+        keyboardView.setSpaceLabel(fontRepository.getActiveName())
+        keyboardView.setKeyTypeface(fontRepository.getActiveTypeface())
+        suggestionStrip.setTypeface(fontRepository.getActiveTypeface())
+
+        // For password fields, keep layout functional but no special behavior needed in M1.
+        // Auto-cap logic is handled in KeyboardView.syncEditorInfo based on inputType/capsMode.
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        // Reset to letters for next field
+        if (::keyboardView.isInitialized) {
+            keyboardView.setKeyboardMode(KeyboardMode.LETTERS)
+        }
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (!::keyboardView.isInitialized) return
+        // Re-evaluate auto-cap at sentence start when cursor moves (only in letters mode)
+        if (keyboardView.getMode() != KeyboardMode.LETTERS) return
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo ?: return
+        val inputType = info.inputType
+        val isText = (inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
+        if (!isText) return
+
+        val capsMode = info.initialCapsMode
+        if (capsMode == 0) return
+
+        // Determine if we should be shifted based on cursor context.
+        val shouldShift = shouldAutoCapitalize(info, newSelStart)
+        if (shouldShift && !keyboardView.isShifted() && !keyboardView.isCapsLocked()) {
+            keyboardView.setShifted(true, caps = false)
+        } else if (!shouldShift && keyboardView.isShifted() && !keyboardView.isCapsLocked()) {
+            keyboardView.setShifted(false, caps = false)
+        }
+    }
+
+    private fun shouldAutoCapitalize(info: EditorInfo, cursorPos: Int): Boolean {
+        val inputType = info.inputType
+        val classType = inputType and InputType.TYPE_MASK_CLASS
+        if (classType != InputType.TYPE_CLASS_TEXT) return false
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        // Don't auto-cap passwords, emails, URLs, etc.
+        when (variation) {
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_FILTER -> return false
+        }
+        if (cursorPos <= 0) return true
+        val ic = currentInputConnection ?: return false
+        val before = try {
+            ic.getTextBeforeCursor(100, 0)?.toString() ?: return true
+        } catch (_: Throwable) {
+            return false
+        }
+        if (before.isEmpty()) return true
+        // Capitalize if after sentence-ending punctuation + whitespace, or at start.
+        var i = before.length - 1
+        while (i >= 0 && before[i].isWhitespace() && before[i] != '\n') i--
+        if (i < 0) return true
+        val c = before[i]
+        if (c == '.' || c == '!' || c == '?' || c == '\n') {
+            // Also require that there's a space or newline after punctuation (or end)
+            val afterPunct = before.substring(i + 1)
+            return afterPunct.isEmpty() || afterPunct.any { it.isWhitespace() }
+        }
+        return false
+    }
+
+    // --- KeyboardListener ---
+
+    override fun onCharacter(text: String) {
+        val ic = currentInputConnection ?: return
+        ic.commitText(text, 1)
+        maybeAutoUnshiftAfterChar()
+    }
+
+    override fun onBackspace() {
+        val ic = currentInputConnection ?: return
+        // If there's a selection, delete it; otherwise delete one char before cursor.
+        val selected = try { ic.getSelectedText(0) } catch (_: Throwable) { null }
+        if (selected != null && selected.isNotEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            // sendDeleteKeyEvent-like behavior via deleteSurroundingText
+            ic.deleteSurroundingText(1, 0)
+        }
+        // After backspace, re-evaluate auto-cap
+        postReevaluateAutoCap()
+    }
+
+    override fun onEnter() {
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val flagNoEnter = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+        val isMultiLine = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+
+        val shouldAction = !flagNoEnter && !isMultiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
+        if (shouldAction) {
+            ic.performEditorAction(action)
+        } else {
+            ic.commitText("\n", 1)
+        }
+    }
+
+    override fun onSpace() {
+        val ic = currentInputConnection ?: return
+        ic.commitText(" ", 1)
+        postReevaluateAutoCap()
+    }
+
+    override fun onShiftChanged(shifted: Boolean, capsLocked: Boolean) {
+        // View already updated its state; nothing else needed.
+    }
+
+    override fun onModeChanged(mode: KeyboardMode) {
+        // No-op for now.
+    }
+
+    override fun onSwitchFont() {
+        val entry = fontRepository.cycleNext()
+        keyboardView.setKeyTypeface(entry.typeface)
+        keyboardView.setSpaceLabel(entry.name)
+        suggestionStrip.setTypeface(entry.typeface)
+    }
+
+    override fun onOpenFontPicker() {
+        // Open the settings activity so the user can import/pick fonts.
+        // From an IME, startActivity needs NEW_TASK.
+        try {
+            val intent = android.content.Intent(this, com.atria.board.settings.MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(com.atria.board.settings.MainActivity.EXTRA_OPEN_FONT_PICKER, true)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Fallback: cycle fonts
+            onSwitchFont()
+        }
+    }
+
+    override fun onCommaLongPress() {
+        // Placeholder for future media panel
+        mainHandler.post {
+            Toast.makeText(this, "Media panel coming soon", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onOpenSettings() {
+        openKeyboardSettings()
+    }
+
+    // --- Helpers ---
+
+    private fun maybeAutoUnshiftAfterChar() {
+        // If we were in single-shift (not caps), KeyboardView handles unshifting on character commit.
+        // But we also want to re-evaluate sentence cap for next char in case user typed punctuation.
+        postReevaluateAutoCap()
+    }
+
+    private fun postReevaluateAutoCap() {
+        if (!::keyboardView.isInitialized) return
+        if (keyboardView.getMode() != KeyboardMode.LETTERS) return
+        if (keyboardView.isCapsLocked()) return
+        mainHandler.post {
+            val info = currentInputEditorInfo ?: return@post
+            val ic = currentInputConnection ?: return@post
+            // Get cursor position via extractTextAroundCursor is not always available; use getTextBeforeCursor length as proxy
+            val before = try { ic.getTextBeforeCursor(200, 0) } catch (_: Throwable) { null }
+            val cursorPos = before?.length ?: 0
+            val should = shouldAutoCapitalize(info, cursorPos)
+            if (should && !keyboardView.isShifted()) {
+                keyboardView.setShifted(true, caps = false)
+            } else if (!should && keyboardView.isShifted()) {
+                keyboardView.setShifted(false, caps = false)
+            }
+        }
+    }
+
+    private fun openKeyboardSettings() {
+        try {
+            val intent = android.content.Intent(this, com.atria.board.settings.MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
+    override fun onFontChanged(entry: com.atria.board.font.FontEntry) {
+        if (!::keyboardView.isInitialized) return
+        mainHandler.post {
+            keyboardView.setKeyTypeface(entry.typeface)
+            keyboardView.setSpaceLabel(entry.name)
+            suggestionStrip.setTypeface(entry.typeface)
+        }
+    }
+
+    override fun onDestroy() {
+        if (::fontRepository.isInitialized) {
+            fontRepository.removeListener(this)
+        }
+        super.onDestroy()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}

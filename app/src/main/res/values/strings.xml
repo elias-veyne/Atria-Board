@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Atria Board</string>
+    <string name="subtype_en_us">English (US)</string>
+
+    <string name="onboarding_title">Atria Board</string>
+    <string name="onboarding_tagline">A privacy-first keyboard. No mic. No autocorrect. Your fonts.</string>
+    <string name="step_enable_title">1. Enable the keyboard</string>
+    <string name="step_enable_desc">Turn on Atria Board in your system input method settings.</string>
+    <string name="step_enable_button">Open input method settings</string>
+    <string name="step_pick_title">2. Switch to Atria Board</string>
+    <string name="step_pick_desc">Pick Atria Board as your active keyboard.</string>
+    <string name="step_pick_button">Choose keyboard</string>
+    <string name="step_font_title">3. Import a font (optional)</string>
+    <string name="step_font_desc">Import a .ttf or .otf file. The font applies only to the keyboard UI, not to the apps you type in.</string>
+    <string name="step_font_button">Import font</string>
+    <string name="active_font_label">Active font: %1$s</string>
+    <string name="font_imported">Font imported</string>
+    <string name="font_import_failed">Could not import font. Make sure it is a valid .ttf or .otf file.</string>
+    <string name="font_default">Default</string>
+
+    <string name="key_space">space</string>
+</resources>
