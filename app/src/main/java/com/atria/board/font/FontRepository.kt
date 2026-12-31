@@ -8,6 +8,7 @@ import android.net.Uri
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
 
 data class FontEntry(
     val name: String,
@@ -17,6 +18,11 @@ data class FontEntry(
 ) {
     val isDefault: Boolean get() = file == null
 }
+
+data class ZipScanResult(
+    val candidates: List<FontEntry>,
+    val invalidCount: Int
+)
 
 class FontRepository private constructor(private val appContext: Context) {
 
@@ -30,6 +36,12 @@ class FontRepository private constructor(private val appContext: Context) {
     }
 
     private val activeMarker: File = File(appContext.filesDir, "active_font.txt")
+
+    private val stagingDir: File = File(appContext.cacheDir, "zip_staging").also {
+        if (!it.exists() && !it.mkdirs()) {
+            Log.w(TAG, "Could not create staging dir: ${it.absolutePath}")
+        }
+    }
 
     private val typefaceCache = mutableMapOf<String, Typeface>()
 
@@ -200,6 +212,149 @@ class FontRepository private constructor(private val appContext: Context) {
     }
 
     /**
+     * Inspects a .zip archive from SAF, staging valid .ttf/.otf entries in cacheDir for the
+     * user to choose from. Nothing is committed to filesDir/fonts until commitCandidates().
+     */
+    @Synchronized
+    fun inspectZip(uri: Uri): ZipScanResult {
+        discardCandidates()
+        val candidates = mutableListOf<FontEntry>()
+        var invalidCount = 0
+        var extractedTotal = 0L
+        var entriesSeen = 0
+        Log.d(TAG, "inspectZip: $uri")
+        try {
+            val stream = appContext.contentResolver.openInputStream(uri)
+            if (stream == null) {
+                Log.w(TAG, "inspectZip: contentResolver returned null stream")
+                return ZipScanResult(emptyList(), 0)
+            }
+            ZipInputStream(stream).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entriesSeen++
+                    if (entriesSeen > MAX_ZIP_ENTRIES) {
+                        Log.w(TAG, "inspectZip: entry limit reached")
+                        break
+                    }
+                    if (entry.isDirectory) continue
+                    val fullName = entry.name.replace('\\', '/')
+                    val rawName = fullName.substringAfterLast('/')
+                    if (rawName.isBlank() || rawName.startsWith("._")) continue
+                    val ext = rawName.substringAfterLast('.', "").lowercase()
+                    if (ext != "ttf" && ext != "otf") continue
+
+                    val declared = entry.size
+                    if (declared > MAX_FONT_SIZE || extractedTotal + declared > MAX_ZIP_TOTAL_BYTES) {
+                        Log.w(TAG, "inspectZip: size limit exceeded for ${entry.name}")
+                        invalidCount++
+                        continue
+                    }
+                    val base = sanitizeFileName(rawName.substringBeforeLast('.', rawName)).ifBlank { "font" }
+                    val target = uniqueFile(stagingDir, base, ext)
+                    var written = 0L
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    try {
+                        FileOutputStream(target).use { out ->
+                            while (true) {
+                                val n = zis.read(buffer)
+                                if (n <= 0) break
+                                written += n
+                                if (written > MAX_FONT_SIZE || extractedTotal + written > MAX_ZIP_TOTAL_BYTES) {
+                                    throw IllegalStateException("font too large")
+                                }
+                                out.write(buffer, 0, n)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "inspectZip: extraction failed for ${entry.name}", e)
+                        target.delete()
+                        invalidCount++
+                        continue
+                    }
+                    extractedTotal += written
+                    val tf = loadTypeface(target)
+                    if (tf == null) {
+                        Log.w(TAG, "inspectZip: invalid font ${entry.name}")
+                        target.delete()
+                        invalidCount++
+                    } else {
+                        val display = rawName.substringBeforeLast('.', rawName)
+                            .replace('_', ' ')
+                            .trim()
+                            .ifBlank { target.nameWithoutExtension }
+                        candidates.add(
+                            FontEntry(
+                                name = target.nameWithoutExtension,
+                                file = target,
+                                typeface = tf,
+                                displayName = display.take(80)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "inspectZip: failed to read zip", e)
+            discardCandidates()
+            return ZipScanResult(emptyList(), invalidCount)
+        }
+        Log.d(TAG, "inspectZip: candidates=${candidates.size}, invalid=$invalidCount, entriesSeen=$entriesSeen")
+        return ZipScanResult(candidates, invalidCount)
+    }
+
+    /** Persists the user-selected staged fonts into filesDir/fonts and notifies all listeners. */
+    @Synchronized
+    fun commitCandidates(candidates: List<FontEntry>): List<FontEntry> {
+        val saved = mutableListOf<FontEntry>()
+        val editor = prefs.edit()
+        for (c in candidates) {
+            val source = c.file ?: continue
+            if (!source.isFile || loadTypeface(source) == null) {
+                Log.w(TAG, "commitCandidates: discarding invalid ${source.name}")
+                continue
+            }
+            val ext = source.extension.lowercase().let { if (it == "otf") "otf" else "ttf" }
+            val target = uniqueFile(fontsDir, sanitizeFileName(c.name).ifBlank { "font" }, ext)
+            try {
+                source.inputStream().use { input ->
+                    FileOutputStream(target).use { output ->
+                        input.copyTo(output, DEFAULT_BUFFER_SIZE)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "commitCandidates: copy failed for ${source.name}", e)
+                target.delete()
+                continue
+            }
+            if (loadTypeface(target) == null) {
+                target.delete()
+                continue
+            }
+            if (c.displayName != target.nameWithoutExtension) {
+                editor.putString(displayNameKey(target.nameWithoutExtension), c.displayName)
+            }
+            saved.add(FontEntry(target.nameWithoutExtension, target, loadTypeface(target)!!, c.displayName))
+            Log.d(TAG, "commitCandidates: saved ${target.name}")
+        }
+        editor.commit()
+        discardCandidates()
+        reload()
+        if (saved.isNotEmpty()) {
+            setActiveFont(saved.first().name)
+        } else {
+            broadcastChanged()
+            listeners.forEach { it.onFontChanged(activeFont) }
+        }
+        return saved
+    }
+
+    @Synchronized
+    fun discardCandidates() {
+        stagingDir.listFiles()?.forEach { it.delete() }
+    }
+
+    /**
      * Loads and validates a font file. Typeface.createFromFile does not throw on invalid data
      * (it silently returns Typeface.DEFAULT), so we also check the sfnt magic header and size.
      */
@@ -320,6 +475,8 @@ class FontRepository private constructor(private val appContext: Context) {
 
         private const val MIN_FONT_SIZE = 128L
         const val MAX_FONT_SIZE = 25L * 1024 * 1024
+        private const val MAX_ZIP_ENTRIES = 500
+        private const val MAX_ZIP_TOTAL_BYTES = 150L * 1024 * 1024
 
         @Volatile
         private var instance: FontRepository? = null

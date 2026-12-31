@@ -15,7 +15,9 @@ Atria Board is a privacy-first custom Android keyboard (IME) built with Kotlin. 
 - Enter key adapts to `EditorInfo.imeOptions` (Send/Go/Search/Done/Next/Enter)
 - Key preview popup and simple haptic feedback
 - Sentence-start auto-capitalization only when the input field requests it
-- Font import via SAF (`.ttf` / `.otf`), validated by loading a `Typeface` before acceptance, stored in app-private storage, and applied only to the keyboard UI (not to app text)
+- Font import via SAF (`.ttf`, `.otf`, and `.zip` font packs), validated by loading a `Typeface` before acceptance, stored in app-private storage, and applied only to the keyboard UI (not to app text)
+- Zip import extracts only `.ttf`/`.otf` entries at any depth, protects against zip-slip, enforces size limits, and offers a multi-select preview picker
+- Font management screen: preview each font in its own typeface, set active, rename, delete; active selection syncs live to the running IME
 
 ## Privacy
 - No `RECORD_AUDIO` permission
