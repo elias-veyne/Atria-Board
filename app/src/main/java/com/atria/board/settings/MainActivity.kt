@@ -129,7 +129,7 @@ private fun OnboardingScreen(
             val result = withContext(Dispatchers.IO) {
                 // Take persistable permission if possible (nice to have)
                 try {
-                    context.contentResolver.takePersistableReadPermission(
+                    context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
