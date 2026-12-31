@@ -1,13 +1,16 @@
 package com.atria.board.prediction
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
+import kotlin.concurrent.thread
 
 object PredictionProvider {
 
     private const val TAG = "AtriaPrediction"
     private const val ASSET = "prediction_dict.bin"
     private const val LIB = "atria_prediction"
+    const val ACTION_LEARNED_WORDS_CHANGED = "com.atria.board.LEARNED_WORDS_CHANGED"
 
     @Volatile
     private var engine: PredictionEngine? = null
@@ -48,4 +51,28 @@ object PredictionProvider {
     }
 
     fun isNative(): Boolean = engine?.isNative == true
+
+    @Synchronized
+    fun invalidate(context: Context) {
+        val old = engine
+        engine = null
+        try {
+            old?.close()
+        } catch (_: Throwable) {
+        }
+        val app = context.applicationContext
+        thread(name = "atria-engine-reload", priority = Thread.MIN_PRIORITY) {
+            get(app)
+        }
+    }
+
+    fun notifyLearnedWordsChanged(context: Context) {
+        try {
+            context.sendBroadcast(
+                Intent(ACTION_LEARNED_WORDS_CHANGED).setPackage(context.packageName)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "learned words broadcast failed", e)
+        }
+    }
 }

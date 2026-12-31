@@ -60,6 +60,7 @@ import com.atria.board.R
 import com.atria.board.font.FontEntry
 import com.atria.board.font.FontRepository
 import com.atria.board.font.ZipScanResult
+import com.atria.board.prediction.PredictionProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,7 +136,7 @@ private fun FontPreviewText(
     )
 }
 
-enum class Screen { HOME, FONTS }
+enum class Screen { HOME, FONTS, LEARNED }
 
 @Composable
 private fun AtriaApp(
@@ -151,6 +152,8 @@ private fun AtriaApp(
     var isImporting by remember { mutableStateOf(false) }
     var zipResult by remember { mutableStateOf<ZipScanResult?>(null) }
     var zipInvalidCount by remember { mutableStateOf(0) }
+    var predictionsEnabled by remember { mutableStateOf(PredictionSettings.predictionsEnabled(context)) }
+    var flagUnknownWords by remember { mutableStateOf(PredictionSettings.flagUnknownWords(context)) }
 
     fun refreshFonts() {
         activeFontName = fontRepository.getActiveName()
@@ -205,12 +208,23 @@ private fun AtriaApp(
         HomeScreen(
             activeDisplayName = activeDisplayName,
             isImporting = isImporting,
+            predictionsEnabled = predictionsEnabled,
+            flagUnknownWords = flagUnknownWords,
+            onTogglePredictions = { enabled ->
+                PredictionSettings.setPredictionsEnabled(context, enabled)
+                predictionsEnabled = enabled
+            },
+            onToggleFlagUnknown = { enabled ->
+                PredictionSettings.setFlagUnknownWords(context, enabled)
+                flagUnknownWords = enabled
+            },
+            onManageLearnedWords = { screen = Screen.LEARNED },
             onImport = { importLauncher.launch(arrayOf("*/*")) },
             onManageFonts = { screen = Screen.FONTS },
             onOpenImeSettings = { openImeSettings(context) },
             onShowImePicker = { showImePicker(context) }
         )
-    } else {
+    } else if (screen == Screen.FONTS) {
         FontsScreen(
             fonts = fonts,
             activeFontName = activeFontName,
@@ -230,6 +244,8 @@ private fun AtriaApp(
                 refreshFonts()
             }
         )
+    } else {
+        LearnedWordsScreen(onBack = { screen = Screen.HOME })
     }
 
     zipResult?.let { result ->
@@ -288,6 +304,11 @@ private fun detectKind(context: Context, uri: Uri): FileKind {
 private fun HomeScreen(
     activeDisplayName: String,
     isImporting: Boolean,
+    predictionsEnabled: Boolean,
+    flagUnknownWords: Boolean,
+    onTogglePredictions: (Boolean) -> Unit,
+    onToggleFlagUnknown: (Boolean) -> Unit,
+    onManageLearnedWords: () -> Unit,
     onImport: () -> Unit,
     onManageFonts: () -> Unit,
     onOpenImeSettings: () -> Unit,
@@ -331,6 +352,48 @@ private fun HomeScreen(
             buttonLabel = stringResource(R.string.step_pick_button),
             onClick = onShowImePicker
         )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Predictions",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = predictionsEnabled,
+                        onCheckedChange = onTogglePredictions
+                    )
+                    Text("Show word suggestions", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = flagUnknownWords,
+                        onCheckedChange = onToggleFlagUnknown
+                    )
+                    Text("Flag misspelled words & show fix pill", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = onManageLearnedWords) {
+                    Text("Manage learned words")
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Suggestions only — nothing is ever autocorrected. Your learned words stay on device.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8A9098)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -572,6 +635,95 @@ private fun FontRow(
                 TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFFFF6B6B)) }
             }
         }
+    }
+}
+
+@Composable
+private fun LearnedWordsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    PredictionProvider.get(context.applicationContext)
+    val userDict = PredictionProvider.userDictionary
+    var words by remember { mutableStateOf(userDict.wordCounts().toList().sortedByDescending { it.second }) }
+    var clearConfirm by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        words = userDict.wordCounts().toList().sortedByDescending { it.second }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) { Text("← Back") }
+            Text(
+                text = "Learned words (${words.size})",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (words.isNotEmpty()) {
+                TextButton(onClick = { clearConfirm = true }) {
+                    Text("Clear all", color = Color(0xFFFF6B6B))
+                }
+            }
+        }
+        HorizontalDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            if (words.isEmpty()) {
+                Text(
+                    text = "No learned words yet. Words you type are remembered privately on this device.",
+                    fontSize = 14.sp,
+                    color = Color(0xFFB0B6BE)
+                )
+            } else {
+                words.forEach { (word, count) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(word, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Text("×$count", fontSize = 12.sp, color = Color(0xFF8A9098))
+                        TextButton(onClick = {
+                            userDict.deleteWord(word)
+                            PredictionProvider.notifyLearnedWordsChanged(context)
+                            refresh()
+                        }) {
+                            Text("Delete", color = Color(0xFFFF6B6B))
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF2E343B))
+                }
+            }
+        }
+    }
+
+    if (clearConfirm) {
+        AlertDialog(
+            onDismissRequest = { clearConfirm = false },
+            title = { Text("Clear learned words?") },
+            text = { Text("Removes all words learned on this device. Your keyboard dictionary is unaffected.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    userDict.clearAll()
+                    PredictionProvider.notifyLearnedWordsChanged(context)
+                    refresh()
+                    clearConfirm = false
+                }) { Text("Clear", color = Color(0xFFFF6B6B)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

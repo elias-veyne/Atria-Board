@@ -2,6 +2,7 @@ package com.atria.board.keyboard
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
@@ -20,10 +21,13 @@ class SuggestionStripView @JvmOverloads constructor(
 
     private val settingsButton: ImageButton
     private val slotViews = ArrayList<TextView>()
+    private lateinit var pillView: TextView
+    private var pillActive = false
     private var theme: KeyboardTheme = ThemeRepository.current()
 
     var onSettingsClick: (() -> Unit)? = null
     var onSlotClick: ((Int) -> Unit)? = null
+    var onPillClick: (() -> Unit)? = null
 
     init {
         orientation = HORIZONTAL
@@ -43,7 +47,7 @@ class SuggestionStripView @JvmOverloads constructor(
         }
         addView(settingsButton)
 
-        // Three empty prediction slots (no mic icon, as per spec)
+        // Three prediction slots (no mic icon, as per spec)
         for (i in 0 until 3) {
             val tv = TextView(context).apply {
                 text = ""
@@ -60,6 +64,34 @@ class SuggestionStripView @JvmOverloads constructor(
             slotViews.add(tv)
             addView(tv)
         }
+
+        pillView = TextView(context).apply {
+            visibility = GONE
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(theme.keyboardBackground)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 3f).apply {
+                setMargins(dp(8), dp(2), dp(8), dp(2))
+            }
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { onPillClick?.invoke() }
+        }
+        addView(pillView)
+        applyPillBackground()
+    }
+
+    private fun applyPillBackground() {
+        val shape = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(18).toFloat()
+            setColor(theme.keyAccent)
+        }
+        pillView.background = shape
+        pillView.setTextColor(theme.keyboardBackground)
     }
 
     fun setTheme(newTheme: KeyboardTheme) {
@@ -67,17 +99,47 @@ class SuggestionStripView @JvmOverloads constructor(
         setBackgroundColor(theme.keyboardBackground)
         settingsButton.setColorFilter(theme.keyHint)
         for (tv in slotViews) tv.setTextColor(theme.suggestionText)
+        applyPillBackground()
     }
 
     fun setTypeface(typeface: Typeface) {
         for (tv in slotViews) tv.typeface = typeface
+        pillView.typeface = typeface
     }
 
     fun setSuggestions(suggestions: List<String>) {
+        pillActive = false
+        pillView.visibility = GONE
+        for (tv in slotViews) {
+            tv.visibility = VISIBLE
+            (tv.layoutParams as LayoutParams).weight = 1f
+        }
         for (i in slotViews.indices) {
             slotViews[i].text = suggestions.getOrNull(i) ?: ""
         }
     }
+
+    fun setReplacementPill(correction: String) {
+        pillActive = true
+        pillView.text = correction
+        pillView.visibility = VISIBLE
+        for (tv in slotViews) {
+            tv.visibility = GONE
+            tv.text = ""
+        }
+    }
+
+    fun clearReplacementPill() {
+        if (pillActive) {
+            pillActive = false
+            pillView.visibility = GONE
+            for (tv in slotViews) tv.visibility = VISIBLE
+        }
+    }
+
+    fun isPillActive(): Boolean = pillActive
+
+    fun getPillText(): String = pillView.text?.toString() ?: ""
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

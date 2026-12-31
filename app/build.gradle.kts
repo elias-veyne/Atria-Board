@@ -3,9 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ndkVersionName = "26.3.11579264"
+
 android {
     namespace = "com.atria.board"
     compileSdk = 35
+    ndkVersion = ndkVersionName
 
     defaultConfig {
         applicationId = "com.atria.board"
@@ -38,6 +41,25 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+}
+
+val buildRust by tasks.registering(Exec::class) {
+    workingDir = rootProject.file("engine")
+    commandLine(
+        "cargo", "ndk",
+        "-P", android.defaultConfig.minSdk!!.toString(),
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-o", layout.projectDirectory.dir("src/main/jniLibs").asFile.absolutePath,
+        "build", "--release"
+    )
+    environment("ANDROID_NDK_HOME", android.sdkDirectory.resolve("ndk/$ndkVersionName").absolutePath)
+    environment("ANDROID_NDK_ROOT", android.sdkDirectory.resolve("ndk/$ndkVersionName").absolutePath)
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildRust)
 }
 
 dependencies {

@@ -20,16 +20,36 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: ''
+
+      - name: Install Android NDK
+        run: yes | sdkmanager "ndk;26.3.11579264"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
+
+      - name: Test Rust prediction engine
+        working-directory: engine
+        run: cargo test
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace

@@ -19,6 +19,8 @@ import com.atria.board.keyboard.KeyboardListener
 import com.atria.board.keyboard.KeyboardMode
 import com.atria.board.keyboard.KeyboardView
 import com.atria.board.keyboard.SuggestionStripView
+import com.atria.board.prediction.PredictionProvider
+import com.atria.board.settings.PredictionSettings
 import com.atria.board.theme.ThemeRepository
 
 class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.FontChangeListener {
@@ -27,6 +29,7 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     private lateinit var suggestionStrip: SuggestionStripView
     private lateinit var keyboardView: KeyboardView
     private lateinit var fontRepository: FontRepository
+    private var predictionController: PredictionController? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -37,14 +40,37 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
         }
     }
 
+    private val predictionSettingsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            mainHandler.post { predictionController?.onPredictionsSettingsChanged() }
+        }
+    }
+
+    private val learnedWordsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            PredictionProvider.invalidate(applicationContext)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         fontRepository = FontRepository.get(this)
         fontRepository.addListener(this)
+        PredictionSettings.load(this)
         try {
             registerReceiver(
                 fontsChangedReceiver,
                 IntentFilter(FontRepository.ACTION_FONTS_CHANGED),
+                RECEIVER_NOT_EXPORTED
+            )
+            registerReceiver(
+                predictionSettingsReceiver,
+                IntentFilter(PredictionSettings.ACTION_SETTINGS_CHANGED),
+                RECEIVER_NOT_EXPORTED
+            )
+            registerReceiver(
+                learnedWordsReceiver,
+                IntentFilter(PredictionProvider.ACTION_LEARNED_WORDS_CHANGED),
                 RECEIVER_NOT_EXPORTED
             )
         } catch (e: Exception) {
@@ -64,9 +90,15 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(44)
             )
-            onSettingsClick = { openKeyboardSettings() }
-            onSlotClick = { /* M1: no predictions */ }
+            onSettingsClick = {
+                predictionController?.dismissPill()
+                openKeyboardSettings()
+            }
+            onSlotClick = { predictionController?.onSlotTap(it) }
+            onPillClick = { predictionController?.onReplacementPillTap() }
         }
+        predictionController = PredictionController(this, suggestionStrip)
+        PredictionProvider.get(this.applicationContext)
 
         keyboardView = KeyboardView(this).apply {
             this.listener = this@AtriaImeService
@@ -97,8 +129,9 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
         fontRepository.reload()
         applyFont(fontRepository.getActiveEntry())
         keyboardView.syncEditorInfo(info)
+        PredictionSettings.load(this)
+        predictionController?.reset()
 
-        // For password fields, keep layout functional but no special behavior needed in M1.
         // Auto-cap logic is handled in KeyboardView.syncEditorInfo based on inputType/capsMode.
     }
 
@@ -120,6 +153,7 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (!::keyboardView.isInitialized) return
+        predictionController?.onSelectionUpdated(newSelStart, newSelEnd)
         // Re-evaluate auto-cap at sentence start when cursor moves (only in letters mode)
         if (keyboardView.getMode() != KeyboardMode.LETTERS) return
         val ic = currentInputConnection ?: return
@@ -180,12 +214,24 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
 
     override fun onCharacter(text: String) {
         val ic = currentInputConnection ?: return
-        ic.commitText(text, 1)
+        val ctrl = predictionController
+        if (ctrl != null && text.length == 1 && text[0].isLetter()) {
+            ctrl.onLetter(text)
+        } else if (ctrl != null) {
+            ctrl.onPunctuation(text)
+        } else {
+            ic.commitText(text, 1)
+        }
         maybeAutoUnshiftAfterChar()
     }
 
     override fun onBackspace() {
         val ic = currentInputConnection ?: return
+        val ctrl = predictionController
+        if (ctrl != null && ctrl.onBackspace()) {
+            postReevaluateAutoCap()
+            return
+        }
         // If there's a selection, delete it; otherwise delete one char before cursor.
         val selected = try { ic.getSelectedText(0) } catch (_: Throwable) { null }
         if (selected != null && selected.isNotEmpty()) {
@@ -200,22 +246,24 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
 
     override fun onEnter() {
         val ic = currentInputConnection ?: return
-        val info = currentInputEditorInfo
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        val flagNoEnter = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
-        val isMultiLine = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        predictionController?.onEnter {
+            val info = currentInputEditorInfo
+            val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+            val flagNoEnter = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+            val isMultiLine = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
 
-        val shouldAction = !flagNoEnter && !isMultiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
-        if (shouldAction) {
-            ic.performEditorAction(action)
-        } else {
-            ic.commitText("\n", 1)
+            val shouldAction = !flagNoEnter && !isMultiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
+            if (shouldAction) {
+                ic.performEditorAction(action)
+            } else {
+                ic.commitText("\n", 1)
+            }
         }
     }
 
     override fun onSpace() {
         val ic = currentInputConnection ?: return
-        ic.commitText(" ", 1)
+        predictionController?.onSpace() ?: ic.commitText(" ", 1)
         postReevaluateAutoCap()
     }
 
@@ -321,6 +369,8 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     override fun onDestroy() {
         try {
             unregisterReceiver(fontsChangedReceiver)
+            unregisterReceiver(predictionSettingsReceiver)
+            unregisterReceiver(learnedWordsReceiver)
         } catch (_: Exception) {
             // ignore if not registered
         }
