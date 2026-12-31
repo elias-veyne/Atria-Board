@@ -13,6 +13,8 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.core.view.inputmethod.InputConnectionCompat
+import java.io.File
 import com.atria.board.R
 import com.atria.board.font.FontRepository
 import com.atria.board.keyboard.KeyboardListener
@@ -400,7 +402,46 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     }
 
     private fun sendTextAsImage() {
-        // Implemented in Part C2.
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo
+        val acceptsPng = info?.contentMimeTypes?.any { it.equals("image/png", ignoreCase = true) } == true
+        if (!acceptsPng) {
+            mainHandler.post {
+                Toast.makeText(this, "This app does not accept images", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val raw = try { ic.getTextBeforeCursor(500, 0)?.toString() ?: "" } catch (_: Throwable) { "" }
+        val text = raw.takeLast(500)
+        if (text.isBlank()) {
+            mainHandler.post {
+                Toast.makeText(this, "No text to send", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val outFile = File(cacheDir, "images/atria_text.png")
+        val theme = ThemeRepository.current()
+        val uri = TextImageRenderer.renderToPng(
+            context = this,
+            text = text,
+            typeface = fontRepository.getActiveTypeface(),
+            textColor = theme.keyText,
+            outFile = outFile
+        )
+        val contentInfo = android.view.inputmethod.InputContentInfo(
+            uri,
+            android.content.ClipDescription("Atria text image", arrayOf("image/png"))
+        )
+        val ok = try {
+            ic.commitContent(contentInfo, InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok) {
+            mainHandler.post {
+                Toast.makeText(this, "This app could not accept the image", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
