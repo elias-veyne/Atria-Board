@@ -60,6 +60,7 @@ import com.atria.board.R
 import com.atria.board.font.FontEntry
 import com.atria.board.font.FontRepository
 import com.atria.board.font.ZipScanResult
+import com.atria.board.ime.ImeEventLog
 import com.atria.board.prediction.PredictionProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -136,7 +137,7 @@ private fun FontPreviewText(
     )
 }
 
-enum class Screen { HOME, FONTS, LEARNED }
+enum class Screen { HOME, FONTS, LEARNED, DIAGNOSTICS }
 
 @Composable
 private fun AtriaApp(
@@ -154,6 +155,7 @@ private fun AtriaApp(
     var zipInvalidCount by remember { mutableStateOf(0) }
     var predictionsEnabled by remember { mutableStateOf(PredictionSettings.predictionsEnabled(context)) }
     var flagUnknownWords by remember { mutableStateOf(PredictionSettings.flagUnknownWords(context)) }
+    var overrideNoSuggestions by remember { mutableStateOf(PredictionSettings.overrideNoSuggestions(context)) }
 
     fun refreshFonts() {
         activeFontName = fontRepository.getActiveName()
@@ -210,6 +212,7 @@ private fun AtriaApp(
             isImporting = isImporting,
             predictionsEnabled = predictionsEnabled,
             flagUnknownWords = flagUnknownWords,
+            overrideNoSuggestions = overrideNoSuggestions,
             onTogglePredictions = { enabled ->
                 PredictionSettings.setPredictionsEnabled(context, enabled)
                 predictionsEnabled = enabled
@@ -218,7 +221,12 @@ private fun AtriaApp(
                 PredictionSettings.setFlagUnknownWords(context, enabled)
                 flagUnknownWords = enabled
             },
+            onToggleOverrideNoSuggestions = { enabled ->
+                PredictionSettings.setOverrideNoSuggestions(context, enabled)
+                overrideNoSuggestions = enabled
+            },
             onManageLearnedWords = { screen = Screen.LEARNED },
+            onOpenDiagnostics = { screen = Screen.DIAGNOSTICS },
             onImport = { importLauncher.launch(arrayOf("*/*")) },
             onManageFonts = { screen = Screen.FONTS },
             onOpenImeSettings = { openImeSettings(context) },
@@ -244,8 +252,10 @@ private fun AtriaApp(
                 refreshFonts()
             }
         )
-    } else {
+    } else if (screen == Screen.LEARNED) {
         LearnedWordsScreen(onBack = { screen = Screen.HOME })
+    } else {
+        DiagnosticsScreen(onBack = { screen = Screen.HOME })
     }
 
     zipResult?.let { result ->
@@ -306,9 +316,12 @@ private fun HomeScreen(
     isImporting: Boolean,
     predictionsEnabled: Boolean,
     flagUnknownWords: Boolean,
+    overrideNoSuggestions: Boolean,
     onTogglePredictions: (Boolean) -> Unit,
     onToggleFlagUnknown: (Boolean) -> Unit,
+    onToggleOverrideNoSuggestions: (Boolean) -> Unit,
     onManageLearnedWords: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onImport: () -> Unit,
     onManageFonts: () -> Unit,
     onOpenImeSettings: () -> Unit,
@@ -382,9 +395,25 @@ private fun HomeScreen(
                     )
                     Text("Flag misspelled words & show fix pill", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = overrideNoSuggestions,
+                        onCheckedChange = onToggleOverrideNoSuggestions
+                    )
+                    Text(
+                        "Show suggestions even when an app asks for none",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(onClick = onManageLearnedWords) {
-                    Text("Manage learned words")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onManageLearnedWords) {
+                        Text("Manage learned words")
+                    }
+                    OutlinedButton(onClick = onOpenDiagnostics) {
+                        Text("Diagnostics")
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -724,6 +753,63 @@ private fun LearnedWordsScreen(onBack: () -> Unit) {
                 TextButton(onClick = { clearConfirm = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun DiagnosticsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val counts = remember { PredictionProvider.dictionaryCounts(context) }
+    PredictionProvider.get(context.applicationContext)
+    val isNative = PredictionProvider.isNative()
+    val events = remember { ImeEventLog.read(context) }
+    val report = buildString {
+        appendLine("Atria Board diagnostics")
+        appendLine("Engine: ${if (isNative) "Rust native (libatria_prediction.so)" else "Kotlin fallback"}")
+        appendLine("Dictionary: ${counts.words} words, ${counts.bigrams} bigrams, ${counts.bytes} bytes")
+        appendLine("Predictions enabled: ${PredictionSettings.predictionsEnabled(context)}")
+        appendLine("Flag unknown words: ${PredictionSettings.flagUnknownWords(context)}")
+        appendLine("Override no-suggestions flag: ${PredictionSettings.overrideNoSuggestions(context)}")
+        appendLine("Last ${events.size} IME events:")
+        for (line in events) appendLine(line)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) { Text("← Back") }
+            Text(
+                text = "Diagnostics",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Atria Board diagnostics", report))
+                Toast.makeText(context, "Report copied", Toast.LENGTH_SHORT).show()
+            }) {
+                Text("Copy report")
+            }
+        }
+        HorizontalDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = report,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+        }
     }
 }
 
