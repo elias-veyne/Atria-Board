@@ -389,7 +389,9 @@ class KeyboardView @JvmOverloads constructor(
                 // Immediate delete on down
                 listener?.onBackspace()
                 handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
-            } else if (key.action == KeyAction.CHARACTER || key.action == KeyAction.COMMA || key.action == KeyAction.SWITCH_FONT) {
+            } else if (key.action == KeyAction.COMMA) {
+                handler.postDelayed(longPressRunnable, COMMA_LONG_PRESS_MS)
+            } else if (key.action == KeyAction.CHARACTER || key.action == KeyAction.SWITCH_FONT) {
                 handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
             }
         }
@@ -570,6 +572,7 @@ class KeyboardView @JvmOverloads constructor(
 
     companion object {
         private const val LONG_PRESS_MS = 350L
+        private const val COMMA_LONG_PRESS_MS = 1000L
         private const val REPEAT_INTERVAL_MS = 50L
         private const val DOUBLE_TAP_MS = 350L
     }
