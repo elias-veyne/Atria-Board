@@ -19,6 +19,7 @@ import com.atria.board.keyboard.KeyboardListener
 import com.atria.board.keyboard.KeyboardMode
 import com.atria.board.keyboard.KeyboardView
 import com.atria.board.keyboard.SuggestionStripView
+import com.atria.board.keyboard.UnicodeStyle
 import com.atria.board.prediction.PredictionProvider
 import com.atria.board.settings.PredictionSettings
 import com.atria.board.theme.ThemeRepository
@@ -30,6 +31,7 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     private lateinit var keyboardView: KeyboardView
     private lateinit var fontRepository: FontRepository
     private var predictionController: PredictionController? = null
+    private var activeStyle: UnicodeStyle = UnicodeStyle.NORMAL
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -96,6 +98,11 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
             }
             onSlotClick = { predictionController?.onSlotTap(it) }
             onPillClick = { predictionController?.onReplacementPillTap() }
+            onStyleSelected = { style ->
+                activeStyle = style
+                predictionController?.reset()
+            }
+            onSendAsImageClick = { sendTextAsImage() }
         }
         predictionController = PredictionController(this, suggestionStrip)
         PredictionProvider.get(this.applicationContext)
@@ -215,7 +222,9 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     override fun onCharacter(text: String) {
         val ic = currentInputConnection ?: return
         val ctrl = predictionController
-        if (ctrl != null && text.length == 1 && text[0].isLetter()) {
+        if (activeStyle != UnicodeStyle.NORMAL) {
+            ic.commitText(activeStyle.convert(text), 1)
+        } else if (ctrl != null && text.length == 1 && text[0].isLetter()) {
             ctrl.onLetter(text)
         } else if (ctrl != null) {
             ctrl.onPunctuation(text)
@@ -388,6 +397,10 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
             fontRepository.removeListener(this)
         }
         super.onDestroy()
+    }
+
+    private fun sendTextAsImage() {
+        // Implemented in Part C2.
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
