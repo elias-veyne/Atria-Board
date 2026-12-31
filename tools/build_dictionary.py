@@ -2,7 +2,9 @@
 """Generate the compact offline prediction dictionary asset for Atria Board.
 
 Source word frequency list: hermitdave/FrequencyWords (content CC BY-SA 4.0,
-code MIT). See README.md for full attribution.
+code MIT). Source bigram counts: Peter Norvig's count_2w.txt, derived from the
+Google Web Trillion Word Corpus (code MIT; see README.md for attribution).
+The curated SEEDED_BIGRAMS seed data is merged on top of the corpus bigrams.
 
 Binary layout (little-endian):
   magic:      4 bytes  "ATRB"
@@ -25,9 +27,12 @@ import struct
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "tools", "en_50k.txt")
+BIGRAM_SOURCE = os.path.join(ROOT, "tools", "count_2w.txt")
 OUTPUT = os.path.join(ROOT, "app", "src", "main", "assets", "prediction_dict.bin")
 VERSION = 1
 MAGIC = b"ATRB"
+TARGET_BIGRAMS = 20000
+MAX_BIGRAM_COUNT = 0xFFFFFFFF
 
 # Curated common English bigrams (seed data; on-device learning extends this).
 # Higher weight = more likely continuation.
@@ -101,12 +106,41 @@ def main():
     index = {w: i for i, (w, _) in enumerate(rows)}
     assert len(rows) <= 0xFFFF, "word count exceeds u16 index space"
 
-    bigrams = []
+    # Seed curated high-value bigrams first, then fill with the most frequent
+    # corpus bigrams whose words are both in our dictionary.
+    seed = []
     seen = set()
     for w1, w2, weight in SEEDED_BIGRAMS:
         if w1 in index and w2 in index and (w1, w2) not in seen:
             seen.add((w1, w2))
-            bigrams.append((index[w1], index[w2], weight * 100000))
+            seed.append((index[w1], index[w2], weight * 100000))
+
+    corpus = []
+    with open(BIGRAM_SOURCE, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) != 3:
+                continue
+            w1, w2, cnt = parts[0].lower(), parts[1].lower(), parts[2]
+            if w1 not in index or w2 not in index:
+                continue
+            if not (re.fullmatch(r"[a-z]{1,20}", w1) and re.fullmatch(r"[a-z]{1,20}", w2)):
+                continue
+            if (w1, w2) in seen:
+                continue
+            try:
+                c = min(int(cnt), MAX_BIGRAM_COUNT)
+            except ValueError:
+                continue
+            corpus.append((c, index[w1], index[w2], w1, w2))
+
+    corpus.sort(key=lambda r: -r[0])
+    bigrams = list(seed)
+    for c, i1, i2, w1, w2 in corpus:
+        if len(bigrams) >= TARGET_BIGRAMS:
+            break
+        seen.add((w1, w2))
+        bigrams.append((i1, i2, max(1, c // 1000)))
 
     bigrams.sort(key=lambda b: (-b[2], b[0], b[1]))
 
