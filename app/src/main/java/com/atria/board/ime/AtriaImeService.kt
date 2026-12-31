@@ -1,5 +1,9 @@
 package com.atria.board.ime
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -26,13 +30,31 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val fontsChangedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            android.util.Log.d(TAG, "received ${FontRepository.ACTION_FONTS_CHANGED}")
+            refreshFromRepository()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         fontRepository = FontRepository.get(this)
         fontRepository.addListener(this)
+        try {
+            registerReceiver(
+                fontsChangedReceiver,
+                IntentFilter(FontRepository.ACTION_FONTS_CHANGED),
+                RECEIVER_NOT_EXPORTED
+            )
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "registerReceiver failed", e)
+        }
+        android.util.Log.d(TAG, "onCreate: active=${fontRepository.getActiveName()}")
     }
 
     override fun onCreateInputView(): View {
+        fontRepository.reload()
         val theme = ThemeRepository.current()
 
         suggestionStrip = SuggestionStripView(this).apply {
@@ -71,12 +93,10 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         if (!::keyboardView.isInitialized) return
+        // Re-read shared storage: the app may have imported/changed fonts in another process.
+        fontRepository.reload()
+        applyFont(fontRepository.getActiveEntry())
         keyboardView.syncEditorInfo(info)
-
-        // Ensure space label reflects current font (may have changed while IME was hidden)
-        keyboardView.setSpaceLabel(fontRepository.getActiveName())
-        keyboardView.setKeyTypeface(fontRepository.getActiveTypeface())
-        suggestionStrip.setTypeface(fontRepository.getActiveTypeface())
 
         // For password fields, keep layout functional but no special behavior needed in M1.
         // Auto-cap logic is handled in KeyboardView.syncEditorInfo based on inputType/capsMode.
@@ -209,9 +229,7 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
 
     override fun onSwitchFont() {
         val entry = fontRepository.cycleNext()
-        keyboardView.setKeyTypeface(entry.typeface)
-        keyboardView.setSpaceLabel(entry.name)
-        suggestionStrip.setTypeface(entry.typeface)
+        applyFont(entry)
     }
 
     override fun onOpenFontPicker() {
@@ -279,15 +297,33 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     }
 
     override fun onFontChanged(entry: com.atria.board.font.FontEntry) {
-        if (!::keyboardView.isInitialized) return
+        refreshFromRepository()
+    }
+
+    private fun refreshFromRepository() {
+        if (!::fontRepository.isInitialized) return
+        fontRepository.reload()
+        val entry = fontRepository.getActiveEntry()
         mainHandler.post {
-            keyboardView.setKeyTypeface(entry.typeface)
-            keyboardView.setSpaceLabel(entry.name)
-            suggestionStrip.setTypeface(entry.typeface)
+            if (!::keyboardView.isInitialized) return@post
+            applyFont(entry)
         }
     }
 
+    private fun applyFont(entry: com.atria.board.font.FontEntry) {
+        if (!::keyboardView.isInitialized) return
+        android.util.Log.d(TAG, "applyFont: ${entry.name} (${entry.displayName})")
+        keyboardView.setKeyTypeface(entry.typeface)
+        keyboardView.setSpaceLabel(entry.displayName)
+        suggestionStrip.setTypeface(entry.typeface)
+    }
+
     override fun onDestroy() {
+        try {
+            unregisterReceiver(fontsChangedReceiver)
+        } catch (_: Exception) {
+            // ignore if not registered
+        }
         if (::fontRepository.isInitialized) {
             fontRepository.removeListener(this)
         }
@@ -295,4 +331,8 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val TAG = "AtriaIme"
+    }
 }

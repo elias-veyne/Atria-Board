@@ -1,16 +1,19 @@
 package com.atria.board.font
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.net.Uri
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 
 data class FontEntry(
     val name: String,
     val file: File?,
-    val typeface: Typeface
+    val typeface: Typeface,
+    val displayName: String = name
 ) {
     val isDefault: Boolean get() = file == null
 }
@@ -20,7 +23,13 @@ class FontRepository private constructor(private val appContext: Context) {
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val fontsDir: File = File(appContext.filesDir, "fonts").also { it.mkdirs() }
+    private val fontsDir: File = File(appContext.filesDir, "fonts").also {
+        if (!it.exists() && !it.mkdirs()) {
+            Log.w(TAG, "Could not create fonts dir: ${it.absolutePath}")
+        }
+    }
+
+    private val activeMarker: File = File(appContext.filesDir, "active_font.txt")
 
     private val typefaceCache = mutableMapOf<String, Typeface>()
 
@@ -32,6 +41,7 @@ class FontRepository private constructor(private val appContext: Context) {
         private set
 
     init {
+        Log.d(TAG, "init fontsDir=${fontsDir.absolutePath}")
         reload()
     }
 
@@ -39,17 +49,23 @@ class FontRepository private constructor(private val appContext: Context) {
     fun reload() {
         val entries = mutableListOf(defaultEntry())
         val files = fontsDir.listFiles()?.sortedBy { it.name.lowercase() } ?: emptyList()
+        Log.d(TAG, "reload: found ${files.size} file(s) in fontsDir")
         for (f in files) {
             if (!f.isFile) continue
-            val tf = loadTypeface(f) ?: continue
+            val tf = loadTypeface(f)
+            if (tf == null) {
+                Log.w(TAG, "reload: skipping invalid font file ${f.name}")
+                continue
+            }
             val name = f.nameWithoutExtension
-            entries.add(FontEntry(name = name, file = f, typeface = tf))
+            entries.add(FontEntry(name = name, file = f, typeface = tf, displayName = displayNameFor(name)))
         }
         fonts = entries
-        val activeName = prefs.getString(KEY_ACTIVE_FONT, DEFAULT_NAME) ?: DEFAULT_NAME
+        val activeName = readActiveName()
         activeFont = entries.firstOrNull { it.name == activeName } ?: entries.first()
+        Log.d(TAG, "reload: active=${activeFont.name}, total=${entries.size}")
         if (activeFont.name != activeName) {
-            prefs.edit().putString(KEY_ACTIVE_FONT, activeFont.name).apply()
+            persistActiveName(activeFont.name)
         }
     }
 
@@ -59,12 +75,42 @@ class FontRepository private constructor(private val appContext: Context) {
 
     fun getActiveName(): String = activeFont.name
 
+    fun getActiveEntry(): FontEntry = activeFont
+
+    private fun readActiveName(): String {
+        // The marker file is authoritative across processes (SharedPreferences can be cached per-process).
+        val fromFile = try {
+            if (activeMarker.exists()) activeMarker.readText().trim().ifBlank { null } else null
+        } catch (e: Exception) {
+            Log.w(TAG, "readActiveName failed", e)
+            null
+        }
+        val fromPrefs = prefs.getString(KEY_ACTIVE_FONT, DEFAULT_NAME) ?: DEFAULT_NAME
+        return fromFile ?: fromPrefs
+    }
+
+    private fun persistActiveName(name: String) {
+        try {
+            activeMarker.writeText(name)
+        } catch (e: Exception) {
+            Log.w(TAG, "persistActiveName file failed", e)
+        }
+        prefs.edit().putString(KEY_ACTIVE_FONT, name).commit()
+    }
+
+    private fun displayNameFor(name: String): String =
+        prefs.getString(displayNameKey(name), name) ?: name
+
     @Synchronized
     fun setActiveFont(name: String) {
-        val entry = fonts.firstOrNull { it.name == name } ?: return
+        val entry = fonts.firstOrNull { it.name == name } ?: run {
+            Log.w(TAG, "setActiveFont: unknown font '$name'")
+            return
+        }
         activeFont = entry
-        prefs.edit().putString(KEY_ACTIVE_FONT, name).apply()
-        listeners.forEach { it.onFontChanged(entry) }
+        persistActiveName(entry.name)
+        Log.d(TAG, "setActiveFont: ${entry.name} (${entry.displayName})")
+        notifyChanged(entry)
     }
 
     @Synchronized
@@ -77,40 +123,74 @@ class FontRepository private constructor(private val appContext: Context) {
         return next
     }
 
+    @Synchronized
+    fun renameFont(name: String, newDisplayName: String) {
+        val trimmed = newDisplayName.trim()
+        if (trimmed.isBlank()) return
+        prefs.edit().putString(displayNameKey(name), trimmed).commit()
+        reload()
+        Log.d(TAG, "renameFont: $name -> $trimmed")
+        broadcastChanged()
+        listeners.forEach { it.onFontChanged(activeFont) }
+    }
+
+    @Synchronized
+    fun deleteFont(name: String): Boolean {
+        val entry = fonts.firstOrNull { it.name == name && !it.isDefault } ?: return false
+        val file = entry.file ?: return false
+        val deleted = file.delete()
+        prefs.edit().remove(displayNameKey(name)).commit()
+        reload()
+        if (activeFont.name == name) {
+            setActiveFont(DEFAULT_NAME)
+        } else {
+            broadcastChanged()
+            listeners.forEach { it.onFontChanged(activeFont) }
+        }
+        typefaceCache.clear()
+        Log.d(TAG, "deleteFont: $name deleted=$deleted")
+        return deleted
+    }
+
     /**
-     * Imports a font from the given SAF uri. Validates by loading a Typeface.
+     * Imports a single font from the given SAF uri. Validates by loading a Typeface.
      * Returns the imported entry on success, null on failure.
      */
     @Synchronized
     fun importFromUri(uri: Uri): FontEntry? {
+        Log.d(TAG, "importFromUri: $uri")
         val displayName = resolveDisplayName(uri) ?: "imported_font"
         val safeName = sanitizeFileName(displayName)
         val ext = safeName.substringAfterLast('.', "").lowercase()
-        if (ext != "ttf" && ext != "otf") {
-            // Allow importing even if extension is odd, but prefer .ttf/.otf naming.
-            // We'll still try to load it; validation below will reject invalid files.
-        }
         val baseName = safeName.substringBeforeLast('.', safeName).ifBlank { "font" }
         val finalExt = if (ext == "ttf" || ext == "otf") ext else "ttf"
         val target = uniqueFile(fontsDir, baseName, finalExt)
 
         try {
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val input = appContext.contentResolver.openInputStream(uri)
+            if (input == null) {
+                Log.w(TAG, "importFromUri: contentResolver returned null stream")
+                return null
+            }
+            input.use { inputStream ->
                 FileOutputStream(target).use { output ->
-                    input.copyTo(output)
+                    inputStream.copyTo(output, DEFAULT_BUFFER_SIZE)
                 }
-            } ?: return null
-        } catch (_: Exception) {
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "importFromUri: copy failed", e)
             target.delete()
             return null
         }
 
         val typeface = loadTypeface(target)
         if (typeface == null) {
+            Log.w(TAG, "importFromUri: validation failed for ${target.name}")
             target.delete()
             return null
         }
 
+        Log.d(TAG, "importFromUri: imported ${target.name}, size=${target.length()}")
         reload()
         val entry = fonts.firstOrNull { it.file?.absolutePath == target.absolutePath }
         if (entry != null) {
@@ -119,29 +199,63 @@ class FontRepository private constructor(private val appContext: Context) {
         return entry ?: activeFont
     }
 
+    /**
+     * Loads and validates a font file. Typeface.createFromFile does not throw on invalid data
+     * (it silently returns Typeface.DEFAULT), so we also check the sfnt magic header and size.
+     */
     private fun loadTypeface(file: File): Typeface? {
-        val key = file.absolutePath + ":" + file.lastModified()
+        if (!file.isFile || file.length() < MIN_FONT_SIZE || file.length() > MAX_FONT_SIZE) {
+            Log.d(TAG, "loadTypeface: bad size ${file.name} (${file.length()})")
+            return null
+        }
+        if (!hasValidFontHeader(file)) {
+            Log.d(TAG, "loadTypeface: bad magic header ${file.name}")
+            return null
+        }
+        val key = file.absolutePath + ":" + file.lastModified() + ":" + file.length()
         typefaceCache[key]?.let { return it }
         return try {
             val tf = Typeface.createFromFile(file)
-            // Typeface.createFromFile may return DEFAULT on some failures; validate by checking file exists and size.
-            if (file.length() <= 0) return null
-            // Extra validation: try creating from a bogus path to detect silent fallback is not possible,
-            // so we accept the loaded typeface as long as the file is readable.
             typefaceCache[key] = tf
+            Log.d(TAG, "loadTypeface: ok ${file.name}")
             tf
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.w(TAG, "loadTypeface: failed ${file.name}", e)
             null
+        }
+    }
+
+    private fun hasValidFontHeader(file: File): Boolean {
+        return try {
+            file.inputStream().use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                if (read < 4) return false
+                val magic = ((header[0].toInt() and 0xFF) shl 24) or
+                    ((header[1].toInt() and 0xFF) shl 16) or
+                    ((header[2].toInt() and 0xFF) shl 8) or
+                    (header[3].toInt() and 0xFF)
+                // 0x00010000 / "true" / "typ1" = TrueType, "OTTO" = CFF OpenType, "ttcf" = collection
+                magic == 0x00010000 || magic == 0x4F54544F || magic == 0x74727565 ||
+                    magic == 0x74797031 || magic == 0x74746366
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
         return try {
-            appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
                 val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                 if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "resolveDisplayName failed", e)
             null
         }
     }
@@ -163,10 +277,25 @@ class FontRepository private constructor(private val appContext: Context) {
     private fun defaultEntry(): FontEntry = FontEntry(
         name = DEFAULT_NAME,
         file = null,
-        typeface = Typeface.DEFAULT
+        typeface = Typeface.DEFAULT,
+        displayName = DEFAULT_NAME
     )
 
-    // Simple listener for IME to refresh labels when font changes
+    private fun notifyChanged(entry: FontEntry) {
+        broadcastChanged()
+        listeners.forEach { it.onFontChanged(entry) }
+    }
+
+    private fun broadcastChanged() {
+        try {
+            val intent = Intent(ACTION_FONTS_CHANGED).setPackage(appContext.packageName)
+            appContext.sendBroadcast(intent)
+            Log.d(TAG, "broadcastChanged: sent $ACTION_FONTS_CHANGED")
+        } catch (e: Exception) {
+            Log.w(TAG, "broadcastChanged failed", e)
+        }
+    }
+
     interface FontChangeListener {
         fun onFontChanged(entry: FontEntry)
     }
@@ -182,9 +311,15 @@ class FontRepository private constructor(private val appContext: Context) {
     }
 
     companion object {
+        private const val TAG = "AtriaFontRepo"
+        const val ACTION_FONTS_CHANGED = "com.atria.board.FONTS_CHANGED"
         private const val PREFS_NAME = "atria_board_prefs"
         private const val KEY_ACTIVE_FONT = "active_font_name"
+        private const val PREFIX_DISPLAY_NAME = "display_name_"
         const val DEFAULT_NAME = "Default"
+
+        private const val MIN_FONT_SIZE = 128L
+        const val MAX_FONT_SIZE = 25L * 1024 * 1024
 
         @Volatile
         private var instance: FontRepository? = null
@@ -194,5 +329,7 @@ class FontRepository private constructor(private val appContext: Context) {
                 instance ?: FontRepository(context.applicationContext).also { instance = it }
             }
         }
+
+        fun displayNameKey(name: String) = PREFIX_DISPLAY_NAME + name
     }
 }
