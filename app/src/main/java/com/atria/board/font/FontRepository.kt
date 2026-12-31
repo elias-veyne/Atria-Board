@@ -37,6 +37,9 @@ class FontRepository private constructor(private val appContext: Context) {
 
     private val activeMarker: File = File(appContext.filesDir, "active_font.txt")
 
+    private val displayNamesFile: File = File(appContext.filesDir, "display_names.txt")
+    private var displayNames: Map<String, String> = emptyMap()
+
     private val stagingDir: File = File(appContext.cacheDir, "zip_staging").also {
         if (!it.exists() && !it.mkdirs()) {
             Log.w(TAG, "Could not create staging dir: ${it.absolutePath}")
@@ -59,6 +62,7 @@ class FontRepository private constructor(private val appContext: Context) {
 
     @Synchronized
     fun reload() {
+        displayNames = readDisplayNames()
         val entries = mutableListOf(defaultEntry())
         val files = fontsDir.listFiles()?.sortedBy { it.name.lowercase() } ?: emptyList()
         Log.d(TAG, "reload: found ${files.size} file(s) in fontsDir")
@@ -111,7 +115,42 @@ class FontRepository private constructor(private val appContext: Context) {
     }
 
     private fun displayNameFor(name: String): String =
-        prefs.getString(displayNameKey(name), name) ?: name
+        displayNames[name] ?: prefs.getString(displayNameKey(name), name) ?: name
+
+    private fun readDisplayNames(): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        try {
+            if (displayNamesFile.exists()) {
+                displayNamesFile.readLines().forEach { line ->
+                    val idx = line.indexOf('=')
+                    if (idx > 0) {
+                        val key = java.net.URLDecoder.decode(line.substring(0, idx), "UTF-8")
+                        val value = java.net.URLDecoder.decode(line.substring(idx + 1), "UTF-8")
+                        map[key] = value
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "readDisplayNames failed", e)
+        }
+        return map
+    }
+
+    private fun persistDisplayNames(map: Map<String, String>) {
+        try {
+            val text = buildString {
+                for ((k, v) in map) {
+                    append(java.net.URLEncoder.encode(k, "UTF-8"))
+                    append('=')
+                    append(java.net.URLEncoder.encode(v, "UTF-8"))
+                    append('\n')
+                }
+            }
+            displayNamesFile.writeText(text)
+        } catch (e: Exception) {
+            Log.w(TAG, "persistDisplayNames failed", e)
+        }
+    }
 
     @Synchronized
     fun setActiveFont(name: String) {
@@ -139,6 +178,8 @@ class FontRepository private constructor(private val appContext: Context) {
     fun renameFont(name: String, newDisplayName: String) {
         val trimmed = newDisplayName.trim()
         if (trimmed.isBlank()) return
+        val updated = displayNames.toMutableMap().also { it[name] = trimmed }
+        persistDisplayNames(updated)
         prefs.edit().putString(displayNameKey(name), trimmed).commit()
         reload()
         Log.d(TAG, "renameFont: $name -> $trimmed")
@@ -151,6 +192,8 @@ class FontRepository private constructor(private val appContext: Context) {
         val entry = fonts.firstOrNull { it.name == name && !it.isDefault } ?: return false
         val file = entry.file ?: return false
         val deleted = file.delete()
+        val updated = displayNames.toMutableMap().also { it.remove(name) }
+        persistDisplayNames(updated)
         prefs.edit().remove(displayNameKey(name)).commit()
         reload()
         if (activeFont.name == name) {
@@ -308,6 +351,7 @@ class FontRepository private constructor(private val appContext: Context) {
     fun commitCandidates(candidates: List<FontEntry>): List<FontEntry> {
         val saved = mutableListOf<FontEntry>()
         val editor = prefs.edit()
+        val displayUpdates = displayNames.toMutableMap()
         for (c in candidates) {
             val source = c.file ?: continue
             if (!source.isFile || loadTypeface(source) == null) {
@@ -333,11 +377,13 @@ class FontRepository private constructor(private val appContext: Context) {
             }
             if (c.displayName != target.nameWithoutExtension) {
                 editor.putString(displayNameKey(target.nameWithoutExtension), c.displayName)
+                displayUpdates[target.nameWithoutExtension] = c.displayName
             }
             saved.add(FontEntry(target.nameWithoutExtension, target, loadTypeface(target)!!, c.displayName))
             Log.d(TAG, "commitCandidates: saved ${target.name}")
         }
         editor.commit()
+        persistDisplayNames(displayUpdates)
         discardCandidates()
         reload()
         if (saved.isNotEmpty()) {
