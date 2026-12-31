@@ -23,7 +23,7 @@ import com.atria.board.prediction.PredictionProvider
 import com.atria.board.settings.PredictionSettings
 import com.atria.board.theme.ThemeRepository
 
-class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.FontChangeListener {
+class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.FontChangeListener, PredictionHost {
 
     private lateinit var root: LinearLayout
     private lateinit var suggestionStrip: SuggestionStripView
@@ -364,6 +364,16 @@ class AtriaImeService : InputMethodService(), KeyboardListener, FontRepository.F
         keyboardView.setKeyTypeface(entry.typeface)
         keyboardView.setSpaceLabel(entry.displayName)
         suggestionStrip.setTypeface(entry.typeface)
+    }
+
+    override val hostContext: Context get() = applicationContext
+    override fun predictionInputConnection(): android.view.inputmethod.InputConnection? =
+        super.getCurrentInputConnection()
+    override fun predictionEditorInfo(): EditorInfo? = super.getCurrentInputEditorInfo()
+
+
+    override fun onPredictionEvent(event: ImeEvent) {
+        ImeEventLog.append(applicationContext, event)
     }
 
     override fun onDestroy() {

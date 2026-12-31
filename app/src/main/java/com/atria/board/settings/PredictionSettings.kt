@@ -16,6 +16,9 @@ object PredictionSettings {
     @Volatile
     private var flagUnknownWords: Boolean = true
 
+    @Volatile
+    private var overrideNoSuggestions: Boolean = true
+
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
     @Synchronized
@@ -26,6 +29,7 @@ object PredictionSettings {
                 val lines = f.readLines()
                 predictionsEnabled = lines.getOrNull(0)?.trim() != "0"
                 flagUnknownWords = lines.getOrNull(1)?.trim() != "0"
+                overrideNoSuggestions = lines.getOrNull(2)?.trim() != "0"
             }
         } catch (e: Exception) {
             Log.w(TAG, "load failed", e)
@@ -42,8 +46,14 @@ object PredictionSettings {
         return flagUnknownWords
     }
 
+    fun overrideNoSuggestions(context: Context): Boolean {
+        load(context)
+        return overrideNoSuggestions
+    }
+
     @Synchronized
     fun setPredictionsEnabled(context: Context, enabled: Boolean) {
+        load(context)
         predictionsEnabled = enabled
         persist(context)
         notifyChanged(context)
@@ -51,7 +61,16 @@ object PredictionSettings {
 
     @Synchronized
     fun setFlagUnknownWords(context: Context, enabled: Boolean) {
+        load(context)
         flagUnknownWords = enabled
+        persist(context)
+        notifyChanged(context)
+    }
+
+    @Synchronized
+    fun setOverrideNoSuggestions(context: Context, enabled: Boolean) {
+        load(context)
+        overrideNoSuggestions = enabled
         persist(context)
         notifyChanged(context)
     }
@@ -60,7 +79,8 @@ object PredictionSettings {
         try {
             file(context).writeText(
                 (if (predictionsEnabled) "1" else "0") + "\n" +
-                    (if (flagUnknownWords) "1" else "0") + "\n"
+                    (if (flagUnknownWords) "1" else "0") + "\n" +
+                    (if (overrideNoSuggestions) "1" else "0") + "\n"
             )
         } catch (e: Exception) {
             Log.w(TAG, "persist failed", e)

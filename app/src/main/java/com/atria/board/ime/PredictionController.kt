@@ -1,5 +1,6 @@
 package com.atria.board.ime
 
+import android.content.Context
 import android.graphics.Color
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
@@ -7,46 +8,78 @@ import android.text.style.UnderlineSpan
 import android.util.Log
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import com.atria.board.keyboard.SuggestionStripView
 import com.atria.board.prediction.PredictionEngine
 import com.atria.board.prediction.PredictionProvider
 import com.atria.board.settings.PredictionSettings
+
+interface PredictionHost {
+    fun predictionInputConnection(): InputConnection?
+    fun predictionEditorInfo(): EditorInfo?
+    val hostContext: Context
+    fun onPredictionEvent(event: ImeEvent)
+}
+
+interface PredictionDisplay {
+    fun setSuggestions(suggestions: List<String>)
+    fun setReplacementPill(correction: String)
+    fun clearReplacementPill()
+    fun isPillActive(): Boolean
+    fun getPillText(): String
+}
 
 /**
  * Suggest-only prediction controller. Never modifies text unless the user taps a
  * suggestion or the replacement pill; space/punctuation commit the typed word as-is.
  */
 class PredictionController(
-    private val ime: AtriaImeService,
-    private val strip: SuggestionStripView
+    private val host: PredictionHost,
+    private val strip: PredictionDisplay
 ) {
-    private fun engine(): PredictionEngine = PredictionProvider.get(ime.applicationContext)
+    private fun engine(): PredictionEngine = PredictionProvider.get(host.hostContext)
     private var composingWord = ""
     private var composingLower = ""
     private var composingActive = false
     private var recentWords = ArrayDeque<String>()
     private var suggestions = emptyList<String>()
+    private var lastDecision = PredictionEligibility.Decision(false, "no editor info", false)
 
     fun isComposing(): Boolean = composingActive
 
-    fun isPredictionAllowed(): Boolean {
-        val info = ime.currentInputEditorInfo ?: return false
-        val inputType = info.inputType
-        val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
-        if (cls != android.text.InputType.TYPE_CLASS_TEXT) return false
-        val variation = inputType and android.text.InputType.TYPE_MASK_VARIATION
-        when (variation) {
-            android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-            android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-            android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-            android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-            android.text.InputType.TYPE_TEXT_VARIATION_URI,
-            android.text.InputType.TYPE_TEXT_VARIATION_FILTER -> return false
+    fun lastEligibility(): PredictionEligibility.Decision = lastDecision
+
+    fun evaluateEligibility(): PredictionEligibility.Decision {
+        val info = host.predictionEditorInfo()
+        lastDecision = if (info == null) {
+            PredictionEligibility.Decision(false, "no editor info", false)
+        } else {
+            PredictionEligibility.decide(
+                inputType = info.inputType,
+                imeOptions = info.imeOptions,
+                overrideNoSuggestions = PredictionSettings.overrideNoSuggestions(host.hostContext),
+                predictionsEnabled = PredictionSettings.predictionsEnabled(host.hostContext)
+            )
         }
-        if (inputType and android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return false
-        if (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) return false
-        return true
+        return lastDecision
+    }
+
+    fun isPredictionAllowed(): Boolean = evaluateEligibility().allowed
+
+    private fun logEvent(prefix: String = "", returned: List<String> = suggestions) {
+        val info = host.predictionEditorInfo()
+        val decision = evaluateEligibility()
+        host.onPredictionEvent(
+            ImeEvent(
+                timestamp = System.currentTimeMillis(),
+                editorPackage = info?.packageName,
+                inputType = info?.inputType ?: 0,
+                imeOptions = info?.imeOptions ?: 0,
+                predictionAllowed = decision.allowed,
+                reason = decision.reason,
+                learningAllowed = decision.learningAllowed,
+                prefix = prefix,
+                suggestions = returned
+            )
+        )
     }
 
     fun reset() {
@@ -57,6 +90,7 @@ class PredictionController(
         suggestions = emptyList()
         dismissPill()
         strip.setSuggestions(emptyList())
+        logEvent()
     }
 
     fun dismissPill() {
@@ -67,9 +101,10 @@ class PredictionController(
 
     /** Returns true if the letter was handled as composing text. */
     fun onLetter(text: String): Boolean {
-        val ic = ime.currentInputConnection ?: return false
+        val ic = host.predictionInputConnection() ?: return false
         dismissPill()
         if (!isPredictionAllowed()) {
+            logEvent(text, emptyList())
             ic.commitText(text, 1)
             return false
         }
@@ -83,7 +118,7 @@ class PredictionController(
 
     /** Commits any composing word exactly as typed, then commits a trailing space. */
     fun onSpace() {
-        val ic = ime.currentInputConnection ?: return
+        val ic = host.predictionInputConnection() ?: return
         dismissPill()
         if (composingActive) commitComposingAsTyped(ic)
         ic.commitText(" ", 1)
@@ -92,7 +127,7 @@ class PredictionController(
 
     /** Commits any composing word exactly as typed, then commits punctuation. */
     fun onPunctuation(text: String) {
-        val ic = ime.currentInputConnection ?: return
+        val ic = host.predictionInputConnection() ?: return
         dismissPill()
         if (composingActive) commitComposingAsTyped(ic)
         ic.commitText(text, 1)
@@ -104,7 +139,7 @@ class PredictionController(
     }
 
     fun onEnter(performAction: () -> Unit) {
-        val ic = ime.currentInputConnection ?: return
+        val ic = host.predictionInputConnection() ?: return
         dismissPill()
         if (composingActive) commitComposingAsTyped(ic)
         performAction()
@@ -113,7 +148,7 @@ class PredictionController(
 
     /** Returns true if backspace was consumed by the composing word. */
     fun onBackspace(): Boolean {
-        val ic = ime.currentInputConnection ?: return false
+        val ic = host.predictionInputConnection() ?: return false
         dismissPill()
         if (!composingActive) return false
         if (composingWord.isEmpty()) {
@@ -134,7 +169,7 @@ class PredictionController(
     }
 
     fun onSlotTap(index: Int) {
-        val ic = ime.currentInputConnection ?: return
+        val ic = host.predictionInputConnection() ?: return
         val candidate = suggestions.getOrNull(index) ?: return
         dismissPill()
         val prev = recentWords.lastOrNull()
@@ -147,14 +182,13 @@ class PredictionController(
     }
 
     fun onReplacementPillTap() {
-        val ic = ime.currentInputConnection ?: return
+        val ic = host.predictionInputConnection() ?: return
         val correction = if (strip.isPillActive()) {
             strip.getPillText()
         } else {
             ""
         }
         if (correction.isEmpty()) return
-        // Recompute current word boundaries around the cursor for safety.
         val before = try { ic.getTextBeforeCursor(64, 0)?.toString() ?: "" } catch (_: Throwable) { "" }
         val after = try { ic.getTextAfterCursor(64, 0)?.toString() ?: "" } catch (_: Throwable) { "" }
         var delBefore = 0
@@ -191,8 +225,8 @@ class PredictionController(
      */
     fun onSelectionUpdated(newSelStart: Int, newSelEnd: Int) {
         if (composingActive) return
-        val ic = ime.currentInputConnection ?: return
-        if (!isPredictionAllowed() || !PredictionSettings.flagUnknownWords(ime)) {
+        val ic = host.predictionInputConnection() ?: return
+        if (!isPredictionAllowed() || !PredictionSettings.flagUnknownWords(host.hostContext)) {
             dismissPill()
             return
         }
@@ -221,11 +255,11 @@ class PredictionController(
         if (!isPredictionAllowed()) {
             strip.setSuggestions(emptyList())
             dismissPill()
-        } else if (!PredictionSettings.flagUnknownWords(ime)) {
+        } else if (!PredictionSettings.flagUnknownWords(host.hostContext)) {
             dismissPill()
         }
         if (composingActive) {
-            ime.currentInputConnection?.setComposingText(composingDisplay(), 1)
+            host.predictionInputConnection()?.setComposingText(composingDisplay(), 1)
             updateWordSuggestions()
         } else {
             refreshNextWordSuggestions()
@@ -259,6 +293,7 @@ class PredictionController(
     }
 
     private fun learnCandidate(prev: String?, word: String) {
+        if (!evaluateEligibility().learningAllowed) return
         if (word.length < 2 || !word.all { it in 'a'..'z' }) return
         engine().learn(word)
         if (prev != null && prev.length >= 2 && prev.all { it in 'a'..'z' }) {
@@ -268,7 +303,7 @@ class PredictionController(
 
     private fun composingDisplay(): CharSequence {
         if (composingWord.length >= 3 &&
-            PredictionSettings.flagUnknownWords(ime) &&
+            PredictionSettings.flagUnknownWords(host.hostContext) &&
             !engine().isKnownWord(composingLower)
         ) {
             return SpannableString(composingWord).apply {
@@ -280,23 +315,25 @@ class PredictionController(
     }
 
     private fun updateWordSuggestions() {
-        if (!PredictionSettings.predictionsEnabled(ime)) {
+        if (!PredictionSettings.predictionsEnabled(host.hostContext)) {
             suggestions = emptyList()
             strip.setSuggestions(emptyList())
             return
         }
         suggestions = engine().suggestForWord(composingLower)
         strip.setSuggestions(suggestions)
+        logEvent(composingLower, suggestions)
     }
 
     private fun refreshNextWordSuggestions() {
-        if (!PredictionSettings.predictionsEnabled(ime)) {
+        if (!PredictionSettings.predictionsEnabled(host.hostContext)) {
             suggestions = emptyList()
             strip.setSuggestions(emptyList())
             return
         }
         suggestions = engine().suggestNext(recentWords.toList())
         strip.setSuggestions(suggestions)
+        logEvent("", suggestions)
     }
 
     companion object {

@@ -16,7 +16,8 @@ data class KeyboardTheme(
     val keyHint: Int,
     val popupBackground: Int,
     val popupText: Int,
-    val suggestionText: Int
+    val suggestionText: Int,
+    val dividerColor: Int = Color.parseColor("#4A525C")
 ) {
     companion object {
         val Default = KeyboardTheme(
