@@ -154,7 +154,7 @@ class SuggestionStripView @JvmOverloads constructor(
 
     override fun isPillActive(): Boolean = pillActive
 
-    override fun getPillText(): String = pillView.text?.toString() ?: ""
+    override fun pillText(): String = pillView.text?.toString() ?: ""
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

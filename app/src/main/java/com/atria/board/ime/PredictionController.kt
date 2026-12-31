@@ -24,7 +24,7 @@ interface PredictionDisplay {
     fun setReplacementPill(correction: String)
     fun clearReplacementPill()
     fun isPillActive(): Boolean
-    fun getPillText(): String
+    fun pillText(): String
 }
 
 /**
@@ -184,7 +184,7 @@ class PredictionController(
     fun onReplacementPillTap() {
         val ic = host.predictionInputConnection() ?: return
         val correction = if (strip.isPillActive()) {
-            strip.getPillText()
+            strip.pillText()
         } else {
             ""
         }
