@@ -343,7 +343,7 @@ class PredictionController(
         val letters = reference.filter { it.isLetter() }
         if (letters.isEmpty()) return word
         return when {
-            letters.size > 1 && letters.all { it.isUpperCase() } -> word.uppercase()
+            letters.length > 1 && letters.all { it.isUpperCase() } -> word.uppercase()
             letters[0].isUpperCase() -> word.replaceFirstChar { it.uppercaseChar() }
             else -> word
         }

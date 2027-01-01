@@ -46,20 +46,20 @@ object KlipyImageLoader {
         }
     }
 
-    private fun decode(bytes: ByteArray): Drawable? = try {
-        if (Build.VERSION.SDK_INT >= 28) {
-            val src = android.graphics.ImageDecoder.createSource(bytes)
-            android.graphics.ImageDecoder.decodeDrawable(src)
-        } else {
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            BitmapDrawable(bitmap)
-        }
-    } catch (_: Exception) {
-        try {
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            BitmapDrawable(bitmap)
+    private fun decode(bytes: ByteArray): Drawable? {
+        return try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                val src = android.graphics.ImageDecoder.createSource(bytes)
+                android.graphics.ImageDecoder.decodeDrawable(src)
+            } else {
+                BitmapDrawable(BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null)
+            }
         } catch (_: Exception) {
-            null
+            try {
+                BitmapDrawable(BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null)
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.ArrayAdapter
 import android.widget.GridView
 import android.widget.HorizontalScrollView
@@ -90,7 +91,7 @@ class EmojiPanelView @JvmOverloads constructor(
             setPadding(dp(6), dp(8), dp(6), dp(8))
             isVerticalScrollBarEnabled = false
             setOnItemClickListener { _, _, position, _ ->
-                val emoji = adapter.getItem(position) ?: return@setOnItemClickListener
+                val emoji = this@EmojiPanelView.adapter.getItem(position) ?: return@setOnItemClickListener
                 remember(emoji)
                 onEmoji?.invoke(emoji)
             }

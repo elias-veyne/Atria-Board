@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.SparseIntArray
@@ -57,7 +58,7 @@ class KeyboardView @JvmOverloads constructor(
     private val hintTextSize = sp(10f)
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         color = theme.keyText
     }
@@ -218,7 +219,7 @@ class KeyboardView @JvmOverloads constructor(
         for (i in 0 until count) {
             val key = flatKeys[i]
             val rect = keyRects[i]
-            val pressed = activePointers.containsValue(i)
+            val pressed = isKeyPressed(i)
 
             keyPaint.color = when {
                 key.action == KeyAction.ENTER -> theme.keyAccent
@@ -521,6 +522,13 @@ class KeyboardView @JvmOverloads constructor(
         lastShiftTapMs = now
         listener?.onShiftChanged(shifted, capsLocked)
         invalidate()
+    }
+
+    private fun isKeyPressed(keyIndex: Int): Boolean {
+        for (p in 0 until activePointers.size()) {
+            if (activePointers.valueAt(p) == keyIndex) return true
+        }
+        return false
     }
 
     private fun findKeyIndex(x: Float, y: Float): Int {

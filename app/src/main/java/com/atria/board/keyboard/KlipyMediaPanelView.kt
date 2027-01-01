@@ -10,6 +10,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.GridView
@@ -74,7 +75,7 @@ class KlipyMediaPanelView @JvmOverloads constructor(
             setHintTextColor(theme.keyHint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            singleLine = true
+            isSingleLine = true
             layoutParams = LayoutParams(MATCH_PARENT, dp(44))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
