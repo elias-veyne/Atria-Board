@@ -38,6 +38,12 @@ jobs:
         with:
           workspaces: engine
 
+      - name: Cache Robolectric runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-4.12.2
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
