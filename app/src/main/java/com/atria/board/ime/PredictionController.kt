@@ -99,6 +99,17 @@ class PredictionController(
         }
     }
 
+    /** Used when a Unicode text style is active: prediction state is suspended. */
+    fun clearForStyledMode() {
+        composingWord = ""
+        composingLower = ""
+        composingActive = false
+        recentWords.clear()
+        suggestions = emptyList()
+        dismissPill()
+        strip.setSuggestions(emptyList())
+    }
+
     /** Returns true if the letter was handled as composing text. */
     fun onLetter(text: String): Boolean {
         val ic = host.predictionInputConnection() ?: return false
@@ -174,7 +185,7 @@ class PredictionController(
         dismissPill()
         val prev = recentWords.lastOrNull()
         ic.commitText("$candidate ", 1)
-        learnCandidate(prev, candidate)
+        learnCandidate(prev, candidate.lowercase())
         composingWord = ""
         composingLower = ""
         composingActive = false
@@ -320,9 +331,22 @@ class PredictionController(
             strip.setSuggestions(emptyList())
             return
         }
-        suggestions = engine().suggestForWord(composingLower)
+        val raw = engine().suggestForWord(composingLower)
+        suggestions = raw.map { matchCase(composingWord, it) }
         strip.setSuggestions(suggestions)
         logEvent(composingLower, suggestions)
+    }
+
+    /** Preserve the user's typing case (lower, Title, ALL CAPS) in suggestions. */
+    private fun matchCase(reference: String, word: String): String {
+        if (reference.isEmpty() || word.isEmpty()) return word
+        val letters = reference.filter { it.isLetter() }
+        if (letters.isEmpty()) return word
+        return when {
+            letters.size > 1 && letters.all { it.isUpperCase() } -> word.uppercase()
+            letters[0].isUpperCase() -> word.replaceFirstChar { it.uppercaseChar() }
+            else -> word
+        }
     }
 
     private fun refreshNextWordSuggestions() {

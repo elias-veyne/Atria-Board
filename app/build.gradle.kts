@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -14,17 +17,52 @@ android {
         applicationId = "com.atria.board"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    // Stable signing identity: GitHub Actions injects env vars, local builds may
+    // use a gitignored keystore.properties. The keystore itself is never committed.
+    val localSigning = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.isFile) f.inputStream().use { load(it) }
+    }
+    fun signingValue(prop: String, env: String): String? =
+        localSigning.getProperty(prop) ?: System.getenv(env)
+
+    val ksPath = signingValue("storeFile", "ATRIA_STORE_FILE")
+    val ksStorePass = signingValue("storePassword", "ATRIA_KEYSTORE_PASSWORD")
+    val ksAlias = signingValue("keyAlias", "ATRIA_KEY_ALIAS")
+    val ksKeyPass = signingValue("keyPassword", "ATRIA_KEY_PASSWORD")
+    val signingReady = !ksPath.isNullOrBlank() && File(ksPath).isFile &&
+        !ksStorePass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+
+    if (signingReady) {
+        val storeFile = File(ksPath!!)
+        val storePass = ksStorePass!!
+        val alias = ksAlias!!
+        val keyPass = ksKeyPass!!
+        signingConfigs {
+            create("stable") {
+                this.storeFile = storeFile
+                this.storePassword = storePass
+                this.keyAlias = alias
+                this.keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (signingReady) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (signingReady) signingConfig = signingConfigs.getByName("stable")
         }
     }
     compileOptions {

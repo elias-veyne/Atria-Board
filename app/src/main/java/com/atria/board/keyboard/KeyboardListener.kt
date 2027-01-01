@@ -11,4 +11,9 @@ interface KeyboardListener {
     fun onOpenFontPicker()
     fun onCommaLongPress()
     fun onOpenSettings()
+    fun onOpenEmojiPanel()
+    fun onOpenMediaPanel()
+    fun onOpenToolbar()
+    fun onSendAsImage()
+    fun onToggleStyles()
 }

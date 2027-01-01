@@ -204,7 +204,7 @@ impl Engine {
         };
         let mut idxs = Vec::new();
         if let Some(node) = self.trie.traverse(&p) {
-            self.trie.collect(node, 3000, &mut idxs);
+            self.trie.collect(node, self.words.len(), &mut idxs);
         }
         let mut scored: Vec<(String, i64)> = Vec::with_capacity(idxs.len());
         for idx in idxs {

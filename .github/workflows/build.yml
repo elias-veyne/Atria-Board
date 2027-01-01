@@ -1,13 +1,21 @@
-name: Build
+name: Build & Release
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    env:
+      ATRIA_KEYSTORE_PASSWORD: ${{ secrets.ATRIA_KEYSTORE_PASSWORD }}
+      ATRIA_KEY_ALIAS: ${{ secrets.ATRIA_KEY_ALIAS }}
+      ATRIA_KEY_PASSWORD: ${{ secrets.ATRIA_KEY_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -54,11 +62,28 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Prepare release signing keystore
+        run: |
+          echo "${{ secrets.ATRIA_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/atria-board.jks"
+          chmod 600 "$RUNNER_TEMP/atria-board.jks"
+          echo "ATRIA_STORE_FILE=$RUNNER_TEMP/atria-board.jks" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Build signed release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Atria-Board-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Atria-Board-release
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1
+          name: Atria Board v1.1
+          files: app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

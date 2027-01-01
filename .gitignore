@@ -11,3 +11,6 @@
 local.properties
 /engine/target
 /app/src/main/jniLibs
+keystore.properties
+*.jks
+*.keystore

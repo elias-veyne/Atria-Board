@@ -1,106 +1,56 @@
 # Atria Board
 
-Atria Board is a privacy-first custom Android keyboard (IME) built with Kotlin and a Rust prediction engine. It focuses on a clean, fast typing experience with no microphone, no autocorrect, and no network access.
+A privacy-first custom Android keyboard (IME) built with Kotlin and a Rust prediction engine. No microphone, no voice typing, no autocorrect, and no network access unless you opt in to KLIPY GIFs & stickers.
 
-## M1 features
-- Custom InputMethodService (`AtriaImeService`) registered as a system keyboard
-- Gboard-inspired layout built with custom Views (no Compose in the keyboard view for speed)
-- Suggestion strip (placeholder slots, no mic icon)
-- QWERTY letter layout with long-press digit commits on the top row
-- Shift (tap), Caps lock (double-tap), backspace (tap + hold-to-repeat)
-- `?123` / `=\<` symbol pages (numbers, operators, currency, brackets, math symbols)
-- Comma key with a 1-second hold placeholder for a future media panel
-- Font switcher key (tap cycles imported fonts, long-press opens font picker)
-- Spacebar label shows the active font name
-- Enter key adapts to `EditorInfo.imeOptions` (Send/Go/Search/Done/Next/Enter)
-- Key preview popup and simple haptic feedback
-- Sentence-start auto-capitalization only when the input field requests it
-- Font import via SAF (`.ttf`, `.otf`, and `.zip` font packs), validated by loading a `Typeface` before acceptance, stored in app-private storage, and applied only to the keyboard UI (not to app text)
-- Zip import extracts only `.ttf`/`.otf` entries at any depth, protects against zip-slip, enforces size limits, and offers a multi-select preview picker
-- Font management screen: preview each font in its own typeface, set active, rename, delete; active selection syncs live to the running IME
+## Features
 
-## M2 features (suggest-only prediction)
-- 3 suggestion slots: word completions while typing, next-word predictions after a space
-- Unknown-word flagging: composing word underlined and tinted blue when not in the dictionary
-- Replacement pill: when the cursor lands on an existing misspelled word, a blue capsule offers the best correction; tapping it replaces only that word
-- No autocorrect ever: space and punctuation commit the typed word unchanged; nothing is replaced unless the user taps a suggestion or the pill
-- Rust/JNI engine (`libatria_prediction.so`) with trie prefix lookup, unigram frequency ranking, bigram next-word scoring, and bounded edit-distance (1/2) correction; automatic Kotlin fallback if the native library cannot load
-- On-device learning of typed words and word transitions in app-private storage; visible in Settings with delete-one and clear-all
-- Password, visible-password, no-suggestions, and numeric fields are excluded from prediction and learning
-- Toggles in Settings: show word suggestions, flag misspelled words & show fix pill, manage learned words
-- Engine loaded off the main thread; lookups stay under ~10 ms
+- Custom `InputMethodService` (`AtriaImeService`) with a Gboard-inspired dark layout: 4-dot menu, three suggestion slots with dividers, superscripts on the top row, media button (no mic), `?123`, emoji/comma, **fonts in the globe slot**, spacebar showing the active font name, period, and adaptive blue Enter key.
+- Multi-touch, slide-to-key typing (no dropped keystrokes), key preview popup, haptics, shift / caps lock, backspace repeat, sentence-start auto-capitalization, adaptive height and navigation-bar insets.
+- **Imported fonts** (`.ttf`, `.otf`, `.zip` packs) via SAF, validated by header + `Typeface` load, stored in app-private storage, with rename/delete and live cross-process sync to the IME. The imported font draws the keyboard keys, suggestion strip and spacebar label.
+- **Fonts where you type:** each imported font has a paired **Unicode typing output style** (17 alphabets covering letters and, where Unicode provides them, digits). Selecting the font switches typed output automatically so styled characters appear in other apps — the same mechanism used by font keyboards on Android. An arbitrary `.ttf` cannot be injected into another app's text field (Android's `InputConnection` carries characters only); for the exact imported glyphs, use **Send as image** (renders with the real TTF, optionally replacing the typed text), or the in-app **Typing style** picker.
+- **Emoji panel:** 1-second hold on the comma key (or the 😊 toolbar button) opens a bundled offline emoji grid with categories, recents and backspace.
+- **ALT codes / symbols panel:** 2,000 code-to-symbol entries from `ALT-Code-Gboard-Dictionary` (Unlicense, public domain), browsable and searchable by code or glyph.
+- **KLIPY GIFs & stickers:** optional API key entered in Settings, stored on-device and excluded from Android backup; GIF/Sticker trending + search, animated previews, and `InputConnection.commitContent` insertion via `FileProvider`. Requires INTERNET only when used; includes KLIPY attribution.
+- **Suggest-only prediction:** Rust/JNI trie + unigram frequency + 20,000 bigrams + bounded edit-distance correction, with Kotlin fallback, case-aware suggestions, suggest-only unknown-word flag and correction pill, and on-device learned words/transitions written asynchronously off the UI thread. Password, email, URI and other sensitive fields are excluded.
+- **Diagnostics:** engine type, dictionary counts, prediction settings and the last 30 IME events, with Copy report.
 
-### Prediction eligibility & learning
-- `IME_FLAG_NO_PERSONALIZED_LEARNING` disables only learning (`learn` / `learnTransition`); suggestions still work
-- Password, visible-password, web-password, email, URI, and filter fields remain blocked from both suggestions and learning
-- `TYPE_TEXT_FLAG_NO_SUGGESTIONS` is respected by default; enable **Show suggestions even when an app asks for none** in Settings to override it
-- `TYPE_NULL` / unusual text editor types are treated as plain text rather than silently ignored
-- The three suggestion slots are always visibly laid out with thin dividers and readable contrast
+## Build & releases
 
-### Diagnostics
-- Open **Diagnostics** from the main Settings screen to see the active engine (Rust native vs Kotlin fallback), dictionary word/bigram counts, prediction settings, and the last 30 IME events
-- Each IME event records editor package name, `inputType` hex, `imeOptions` hex, whether prediction was allowed and the reason it was blocked, whether learning was allowed, the last prefix, and the suggestions returned
-- Events are written by the IME process to a small on-device log file that the app process reads; **Copy report** copies the full report to the clipboard
+APKs are built and signed in **GitHub Actions** (`.github/workflows/build.yml`) and published to **GitHub Releases** (tag `v1.1`) using a stable keystore injected from Actions secrets. The keystore is never committed to the repository.
 
-### Unicode Styles & Send as image
-- **Styles** button on the suggestion strip opens a horizontal chooser: Normal, Bold, Italic, Bold Italic, Script, Bold Script, Fraktur, Double-struck, Monospace, Circled, Small caps, Fullwidth
-- While a style is active, typed letters are converted to the matching Unicode characters before commit; composing and predictions are skipped, and digits/unsupported characters pass through unchanged
-- **Send as image** reads up to 500 characters before the cursor, renders them with the active imported font (transparent background, theme text color, wrapped to max width) into a PNG in the app cache, exposes it via `FileProvider`, and sends it with `InputConnectionCompat.commitContent`
-- If the editor does not advertise `image/png` in `contentMimeTypes`, a short toast explains that the app does not accept images
+On each CI run: `cargo test`, `./gradlew testDebugUnitTest`, then `./gradlew assembleRelease` signed with the stable key; the signed `app-release.apk` is attached to the GitHub Release.
 
-### Dictionary data & licenses
-- `app/src/main/assets/prediction_dict.bin` is generated by `tools/build_dictionary.py` from `tools/en_50k.txt` and `tools/count_2w.txt` (46,717 words, 20,000 bigrams; ~703 KB).
-- Source word list: [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_50k.txt` — code MIT, word-list content CC BY-SA 4.0.
-- Source bigram counts: [Peter Norvig's `count_2w.txt`](https://www.norvig.com/ngrams/) — code copyright (c) 2008-2009 Peter Norvig, MIT license; data derived from the Google Web Trillion Word Corpus as described by Thorsten Brants and Alex Franz, distributed by the Linguistic Data Consortium. Only the top corpus bigrams whose words are both in `en_50k.txt` are kept, merged with curated seed bigrams.
-- Binary format: magic `ATRB` (`0x42525441`), version `1`, word count, bigram count, then frequency-prefixed ASCII words and bigram triples, all little-endian.
-
-## Privacy
-- No `RECORD_AUDIO` permission
-- No microphone code
-- No `INTERNET` permission
-- Dictionary, learned words, and preferences stay on-device
-
-## Project structure
-- `app/src/main/java/com/atria/board/ime/` — IME service and prediction controller
-- `app/src/main/java/com/atria/board/keyboard/` — keyboard layout/models/views
-- `app/src/main/java/com/atria/board/prediction/` — Kotlin prediction interface, fallback engine, native JNI bridge, user dictionary
-- `app/src/main/java/com/atria/board/font/` — font import, persistence, caching
-- `app/src/main/java/com/atria/board/settings/` — onboarding/settings (Compose)
-- `app/src/main/java/com/atria/board/theme/` — theme stub/model
-- `engine/` — Rust cdylib/rlib prediction engine
-- `tools/` — dictionary generator and offline frequency word list
-
-## Build
-Requirements:
-- JDK 17
-- Android SDK (API 35) and NDK `26.3.11579264`
-- Rust stable with Android targets `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`
-- `cargo-ndk`
-
-Build the debug APK (the `buildRust` Gradle task builds the native library for all three ABIs into `app/src/main/jniLibs/`):
+Local development requirements (tests only): JDK 17, Android SDK 35 + NDK `26.3.11579264`, Rust stable with Android targets, `cargo-ndk`.
 
 ```bash
-cargo install cargo-ndk --locked
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cd engine && cargo test && cd ..
 ./gradlew testDebugUnitTest
-./gradlew assembleDebug
 ```
 
-The APK will be at:
+To build a signed APK locally, create a gitignored `keystore.properties` with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`, or export `ATRIA_STORE_FILE`, `ATRIA_KEYSTORE_PASSWORD`, `ATRIA_KEY_ALIAS`, `ATRIA_KEY_PASSWORD`. Both `debug` and `release` use the same `stable` signing config when available.
 
-```
-app/build/outputs/apk/debug/app-debug.apk
-```
+**Important:** the very first install of a build signed with the new stable keystore requires uninstalling an older app signed with a different debug key. Every subsequent Release installs as an update without losing learned words, fonts or settings.
 
 ## Install & enable
-1. Install the APK on your Android device (sideload).
-2. Open **Atria Board**.
-3. Tap **Open input method settings** and enable **Atria Board**.
-4. Tap **Choose keyboard** and select **Atria Board**.
-5. (Optional) Tap **Import font** to import a `.ttf` or `.otf` file. The font applies only to the keyboard's own UI.
-6. (Optional) In Settings, toggle predictions / misspelling flags or manage learned words.
 
-## Notes
-- Autocorrect is intentionally not included; suggestions are applied only when tapped.
-- The keyboard view is implemented with custom Android Views for low-latency key handling.
+1. Download `app-release.apk` from the **Releases** section.
+2. Install (sideload), open **Atria Board**.
+3. Tap **Open input method settings** and enable **Atria Board**, then **Choose keyboard**.
+4. (Optional) Import a font and choose its **Typing style** in Manage fonts.
+5. (Optional) Add your KLIPY key in Settings to enable GIFs and stickers.
+6. (Optional) Hold the comma key for 1 second for emojis.
+
+## Dictionary data & licenses
+
+- `app/src/main/assets/prediction_dict.bin` is generated by `tools/build_dictionary.py` from `tools/en_50k.txt` and `tools/count_2w.txt` (46,717 words, 20,000 bigrams; ~703 KB).
+  - Word list: [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_50k.txt` — code MIT, content CC BY-SA 4.0.
+  - Bigram counts: [Peter Norvig's `count_2w.txt`](https://www.norvig.com/ngrams/) — code MIT; data derived from the Google Web Trillion Word Corpus (Brants & Franz, LDC).
+  - Binary format: magic `ATRB`, version 1, word count, bigram count, frequency-prefixed ASCII words and bigram triples, little-endian.
+- `app/src/main/assets/alt_codes.txt` (2,000 entries) is derived from [mthlpbs/ALT-Code-Gboard-Dictionary](https://github.com/mthlpbs/ALT-Code-Gboard-Dictionary) — **Unlicense (public domain)**.
+- `gboard_dict_3.zip` in the repository root is a Magisk module by entr0pia (MIT) containing a 12.2 MB binary Gboard `user_dict_3_3` with 58,053 **Chinese** entries. It is kept for reference only; Atria Board is English and uses the `ATRB` dictionary format, so this binary is not loaded by the app.
+
+## Privacy
+
+- No `RECORD_AUDIO` permission and no voice/microphone code.
+- `INTERNET` permission is used only if you enter a KLIPY API key and open the GIF/sticker panel; the key is excluded from Android backup.
+- Dictionary, learned words, fonts, emoji recents and preferences stay on-device.

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Never back up the user's KLIPY API key. -->
+    <exclude domain="file" path="klipy_key.txt" />
+    <exclude domain="file" path="klipy_customer_id.txt" />
+</full-backup-content>

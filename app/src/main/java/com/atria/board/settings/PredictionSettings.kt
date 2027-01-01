@@ -17,7 +17,7 @@ object PredictionSettings {
     private var flagUnknownWords: Boolean = true
 
     @Volatile
-    private var overrideNoSuggestions: Boolean = true
+    private var overrideNoSuggestions: Boolean = false
 
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 

@@ -35,7 +35,7 @@ class KotlinPredictionEngine(
         val start = lowerBound(p)
         val candidates = ArrayList<Pair<String, Long>>()
         var i = start
-        val limit = min(words.size, start + 3000)
+        val limit = words.size
         while (i < limit) {
             val idx = sortedOrder[i]
             val w = words[idx]

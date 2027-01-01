@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.net.Uri
 import android.util.Log
+import com.atria.board.keyboard.UnicodeStyle
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipInputStream
@@ -40,6 +41,9 @@ class FontRepository private constructor(private val appContext: Context) {
     private val displayNamesFile: File = File(appContext.filesDir, "display_names.txt")
     private var displayNames: Map<String, String> = emptyMap()
 
+    private val outputStylesFile: File = File(appContext.filesDir, "output_styles.txt")
+    private var outputStyles: Map<String, String> = emptyMap()
+
     private val stagingDir: File = File(appContext.cacheDir, "zip_staging").also {
         if (!it.exists() && !it.mkdirs()) {
             Log.w(TAG, "Could not create staging dir: ${it.absolutePath}")
@@ -63,6 +67,7 @@ class FontRepository private constructor(private val appContext: Context) {
     @Synchronized
     fun reload() {
         displayNames = readDisplayNames()
+        outputStyles = readKeyValueFile(outputStylesFile)
         val entries = mutableListOf(defaultEntry())
         val files = fontsDir.listFiles()?.sortedBy { it.name.lowercase() } ?: emptyList()
         Log.d(TAG, "reload: found ${files.size} file(s) in fontsDir")
@@ -117,11 +122,11 @@ class FontRepository private constructor(private val appContext: Context) {
     private fun displayNameFor(name: String): String =
         displayNames[name] ?: prefs.getString(displayNameKey(name), name) ?: name
 
-    private fun readDisplayNames(): Map<String, String> {
+    private fun readKeyValueFile(file: File): Map<String, String> {
         val map = mutableMapOf<String, String>()
         try {
-            if (displayNamesFile.exists()) {
-                displayNamesFile.readLines().forEach { line ->
+            if (file.exists()) {
+                file.readLines().forEach { line ->
                     val idx = line.indexOf('=')
                     if (idx > 0) {
                         val key = java.net.URLDecoder.decode(line.substring(0, idx), "UTF-8")
@@ -131,12 +136,12 @@ class FontRepository private constructor(private val appContext: Context) {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "readDisplayNames failed", e)
+            Log.w(TAG, "readKeyValueFile failed for ${file.name}", e)
         }
         return map
     }
 
-    private fun persistDisplayNames(map: Map<String, String>) {
+    private fun persistKeyValueFile(file: File, map: Map<String, String>) {
         try {
             val text = buildString {
                 for ((k, v) in map) {
@@ -146,9 +151,59 @@ class FontRepository private constructor(private val appContext: Context) {
                     append('\n')
                 }
             }
-            displayNamesFile.writeText(text)
+            file.writeText(text)
         } catch (e: Exception) {
-            Log.w(TAG, "persistDisplayNames failed", e)
+            Log.w(TAG, "persistKeyValueFile failed for ${file.name}", e)
+        }
+    }
+
+    private fun readDisplayNames(): Map<String, String> = readKeyValueFile(displayNamesFile)
+
+    private fun persistDisplayNames(map: Map<String, String>) =
+        persistKeyValueFile(displayNamesFile, map)
+
+    /** Unicode text style used as typed output when this font is active. */
+    @Synchronized
+    fun getOutputStyle(name: String): UnicodeStyle {
+        val entry = fonts.firstOrNull { it.name == name } ?: return UnicodeStyle.NORMAL
+        if (entry.isDefault) return UnicodeStyle.NORMAL
+        val saved = outputStyles[name] ?: prefs.getString(outputStyleKey(name), null)
+        if (!saved.isNullOrBlank()) {
+            return UnicodeStyle.entries.firstOrNull { it.name == saved } ?: UnicodeStyle.NORMAL
+        }
+        return guessOutputStyle(entry.displayName + " " + entry.name)
+    }
+
+    fun getActiveOutputStyle(): UnicodeStyle = getOutputStyle(activeFont.name)
+
+    @Synchronized
+    fun setOutputStyle(name: String, style: UnicodeStyle) {
+        val entry = fonts.firstOrNull { it.name == name && !it.isDefault } ?: return
+        outputStyles = outputStyles.toMutableMap().also { it[name] = style.name }
+        persistKeyValueFile(outputStylesFile, outputStyles)
+        prefs.edit().putString(outputStyleKey(name), style.name).commit()
+        if (activeFont.name == name) broadcastChanged()
+        listeners.forEach { it.onFontChanged(activeFont) }
+    }
+
+    private fun guessOutputStyle(name: String): UnicodeStyle {
+        val n = name.lowercase()
+        return when {
+            n.contains("bold fraktur") -> UnicodeStyle.BOLD_FRAKTUR
+            n.contains("fraktur") || n.contains("gothic") || n.contains("blackletter") ||
+                n.contains("old english") || n.contains("unifraktur") -> UnicodeStyle.FRAKTUR
+            n.contains("bold script") -> UnicodeStyle.BOLD_SCRIPT
+            n.contains("script") || n.contains("calligrap") || n.contains("hand") ||
+                n.contains("southern") || n.contains("vibes") || n.contains("pacifico") ||
+                n.contains("lobster") || n.contains("signature") || n.contains("cursive") ||
+                n.contains("dancing") || n.contains("great vibes") -> UnicodeStyle.SCRIPT
+            n.contains("mono") || n.contains("code") || n.contains("courier") -> UnicodeStyle.MONOSPACE
+            n.contains("italic") || n.contains("oblique") -> UnicodeStyle.ITALIC
+            n.contains("bold") -> UnicodeStyle.BOLD
+            n.contains("double") || n.contains("outline") -> UnicodeStyle.DOUBLE_STRUCK
+            n.contains("circle") -> UnicodeStyle.CIRCLED
+            n.contains("fullwidth") -> UnicodeStyle.FULLWIDTH
+            else -> UnicodeStyle.NORMAL
         }
     }
 
@@ -194,7 +249,9 @@ class FontRepository private constructor(private val appContext: Context) {
         val deleted = file.delete()
         val updated = displayNames.toMutableMap().also { it.remove(name) }
         persistDisplayNames(updated)
-        prefs.edit().remove(displayNameKey(name)).commit()
+        outputStyles = outputStyles.toMutableMap().also { it.remove(name) }
+        persistKeyValueFile(outputStylesFile, outputStyles)
+        prefs.edit().remove(displayNameKey(name)).remove(outputStyleKey(name)).commit()
         reload()
         if (activeFont.name == name) {
             setActiveFont(DEFAULT_NAME)
@@ -517,6 +574,7 @@ class FontRepository private constructor(private val appContext: Context) {
         private const val PREFS_NAME = "atria_board_prefs"
         private const val KEY_ACTIVE_FONT = "active_font_name"
         private const val PREFIX_DISPLAY_NAME = "display_name_"
+        private const val PREFIX_OUTPUT_STYLE = "output_style_"
         const val DEFAULT_NAME = "Default"
 
         private const val MIN_FONT_SIZE = 128L
@@ -534,5 +592,7 @@ class FontRepository private constructor(private val appContext: Context) {
         }
 
         fun displayNameKey(name: String) = PREFIX_DISPLAY_NAME + name
+
+        fun outputStyleKey(name: String) = PREFIX_OUTPUT_STYLE + name
     }
 }

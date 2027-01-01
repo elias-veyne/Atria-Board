@@ -11,7 +11,7 @@
     <string name="step_pick_desc">Pick Atria Board as your active keyboard.</string>
     <string name="step_pick_button">Choose keyboard</string>
     <string name="step_font_title">3. Import a font (optional)</string>
-    <string name="step_font_desc">Import a .ttf or .otf file. The font applies only to the keyboard UI, not to the apps you type in.</string>
+    <string name="step_font_desc">Import a .ttf or .otf file. It draws the keyboard; a paired Unicode typing style changes what appears where you type in other apps.</string>
     <string name="step_font_button">Import font</string>
     <string name="active_font_label">Active font: %1$s</string>
     <string name="font_imported">Font imported</string>

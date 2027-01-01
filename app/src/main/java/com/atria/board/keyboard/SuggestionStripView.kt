@@ -16,73 +16,69 @@ import com.atria.board.ime.PredictionDisplay
 import com.atria.board.theme.KeyboardTheme
 import com.atria.board.theme.ThemeRepository
 
+/** Gboard-style suggestion strip: grid menu · three suggestions · media button. */
 class SuggestionStripView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : LinearLayout(context, attrs, defStyleAttr), PredictionDisplay {
 
-    private val settingsButton: ImageButton
-    private val stylesButton: TextView
-    private val sendImageButton: ImageButton
+    private val gridButton: ImageButton
+    private val mediaButton: ImageButton
     private val slotViews = ArrayList<TextView>()
     private val dividers = ArrayList<View>()
     private var pillView: TextView? = null
     private var chooserRow: HorizontalScrollView? = null
+    private var toolbarRow: LinearLayout? = null
     private var pillActive = false
     private var theme: KeyboardTheme = ThemeRepository.current()
     private var activeStyle: UnicodeStyle = UnicodeStyle.NORMAL
 
-    var onSettingsClick: (() -> Unit)? = null
+    var onMenuClick: (() -> Unit)? = null
+    var onMediaClick: (() -> Unit)? = null
     var onSlotClick: ((Int) -> Unit)? = null
     var onPillClick: (() -> Unit)? = null
     var onStyleSelected: ((UnicodeStyle) -> Unit)? = null
     var onSendAsImageClick: (() -> Unit)? = null
+    var onOpenEmojiClick: (() -> Unit)? = null
+    var onOpenAltClick: (() -> Unit)? = null
+    var onOpenFontPickerClick: (() -> Unit)? = null
+    var onOpenSettingsClick: (() -> Unit)? = null
+    var onToggleStylesClick: (() -> Unit)? = null
 
     init {
         orientation = VERTICAL
         setBackgroundColor(theme.keyboardBackground)
 
+        toolbarRow = buildToolbar()
+        addView(toolbarRow)
+
         val mainRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(theme.keyboardBackground)
-            val padH = dp(2)
-            val padV = dp(2)
-            setPadding(padH, padV, padH, padV)
-            layoutParams = LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LayoutParams(MATCH_PARENT, dp(46))
         }
         addView(mainRow)
 
-        val iconButton = { drawable: Int, desc: String ->
-            ImageButton(context).apply {
-                setImageResource(drawable)
-                setBackgroundColor(Color.TRANSPARENT)
-                contentDescription = desc
-                setColorFilter(theme.suggestionText)
-                layoutParams = LayoutParams(dp(36), dp(36))
-            }
+        fun iconButton(drawable: Int, desc: String): ImageButton = ImageButton(context).apply {
+            setImageResource(drawable)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = desc
+            setColorFilter(theme.suggestionText)
+            layoutParams = LayoutParams(dp(40), dp(40))
         }
 
-        settingsButton = iconButton(android.R.drawable.ic_menu_manage, "Settings").apply {
-            setOnClickListener { onSettingsClick?.invoke() }
+        // Four-dot grid menu icon (drawn as a custom view to match Gboard).
+        gridButton = ImageButton(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Keyboard menu"
+            setImageDrawable(GridIconDrawable(theme.suggestionText))
+            layoutParams = LayoutParams(dp(40), dp(40))
+            setOnClickListener { onMenuClick?.invoke() }
         }
-        mainRow.addView(settingsButton)
-
-        stylesButton = TextView(context).apply {
-            text = "Aa"
-            setTextColor(theme.keyAccent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-            layoutParams = LayoutParams(dp(42), dp(36))
-            isClickable = true
-            isFocusable = false
-            setOnClickListener { toggleStyleChooser() }
-        }
-        mainRow.addView(stylesButton)
-
-        mainRow.addView(dividerView())
+        mainRow.addView(gridButton)
 
         // Three always-visible prediction slots with thin dividers.
         for (i in 0 until 3) {
@@ -122,15 +118,16 @@ class SuggestionStripView @JvmOverloads constructor(
         mainRow.addView(pill)
         applyPillBackground()
 
-        sendImageButton = iconButton(android.R.drawable.ic_menu_upload, "Send as image").apply {
-            setOnClickListener { onSendAsImageClick?.invoke() }
+        // Right-hand media button replaces the mic (voice typing is intentionally absent).
+        mediaButton = iconButton(android.R.drawable.ic_menu_gallery, "GIFs & stickers").apply {
+            setOnClickListener { onMediaClick?.invoke() }
         }
-        mainRow.addView(sendImageButton)
+        mainRow.addView(mediaButton)
 
         val chooser = HorizontalScrollView(context).apply {
             visibility = GONE
             setBackgroundColor(theme.keyboardBackground)
-            layoutParams = LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40))
+            layoutParams = LayoutParams(MATCH_PARENT, dp(44))
         }
         val chooserInner = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -158,6 +155,35 @@ class SuggestionStripView @JvmOverloads constructor(
         addView(chooser)
     }
 
+    private fun buildToolbar(): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            setBackgroundColor(theme.keyboardBackground)
+            layoutParams = LayoutParams(MATCH_PARENT, dp(44))
+        }
+        fun add(label: String, click: () -> Unit) {
+            row.addView(TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(theme.suggestionText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                layoutParams = LayoutParams(0, MATCH_PARENT, 1f)
+                isClickable = true
+                setOnClickListener { click() }
+            })
+        }
+        add("😊 Emoji") { onOpenEmojiClick?.invoke() }
+        add("ALT") { onOpenAltClick?.invoke() }
+        add("GIF") { onMediaClick?.invoke() }
+        add("Aa") { onToggleStylesClick?.invoke() }
+        add("Fonts") { onOpenFontPickerClick?.invoke() }
+        add("Image") { onSendAsImageClick?.invoke() }
+        add("⚙") { onOpenSettingsClick?.invoke() }
+        return row
+    }
+
     private fun dividerView(): View = View(context).apply {
         setBackgroundColor(theme.dividerColor)
         layoutParams = LayoutParams(dp(1), dp(24))
@@ -165,23 +191,19 @@ class SuggestionStripView @JvmOverloads constructor(
 
     private fun applyPillBackground() {
         val pill = pillView ?: return
-        val shape = GradientDrawable().apply {
+        pill.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(18).toFloat()
             setColor(theme.keyAccent)
         }
-        pill.background = shape
         pill.setTextColor(theme.keyboardBackground)
     }
 
     fun setTheme(newTheme: KeyboardTheme) {
         theme = newTheme
         setBackgroundColor(theme.keyboardBackground)
-        settingsButton.setColorFilter(theme.suggestionText)
-        sendImageButton.setColorFilter(theme.suggestionText)
-        stylesButton.setTextColor(
-            if (activeStyle == UnicodeStyle.NORMAL) theme.keyAccent else theme.keyboardBackground
-        )
+        gridButton.setImageDrawable(GridIconDrawable(theme.suggestionText))
+        mediaButton.setColorFilter(theme.suggestionText)
         for (tv in slotViews) tv.setTextColor(theme.suggestionText)
         for (d in dividers) d.setBackgroundColor(theme.dividerColor)
         applyPillBackground()
@@ -194,22 +216,23 @@ class SuggestionStripView @JvmOverloads constructor(
 
     fun setActiveStyle(style: UnicodeStyle) {
         activeStyle = style
-        stylesButton.text = "${style.sample} ${style.label}"
-        stylesButton.setTextColor(
-            if (style == UnicodeStyle.NORMAL) theme.keyAccent else theme.keyboardBackground
-        )
-        stylesButton.background = if (style == UnicodeStyle.NORMAL) null else GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(10).toFloat()
-            setColor(theme.keyAccent)
-        }
     }
 
     fun activeStyle(): UnicodeStyle = activeStyle
 
-    private fun toggleStyleChooser() {
+    fun toggleToolbar() {
+        toolbarRow?.visibility = if (toolbarRow?.visibility == VISIBLE) GONE else VISIBLE
+        hideStyleChooser()
+    }
+
+    fun hideToolbar() {
+        toolbarRow?.visibility = GONE
+    }
+
+    fun toggleStyleChooser() {
         val row = chooserRow ?: return
         row.visibility = if (row.visibility == VISIBLE) GONE else VISIBLE
+        hideToolbar()
     }
 
     fun hideStyleChooser() {
@@ -255,6 +278,30 @@ class SuggestionStripView @JvmOverloads constructor(
     override fun isPillActive(): Boolean = pillActive
 
     override fun pillText(): String = pillView?.text?.toString() ?: ""
+
+    private class GridIconDrawable(color: Int) : android.graphics.drawable.Drawable() {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = android.graphics.Paint.Style.FILL
+        }
+        override fun draw(canvas: android.graphics.Canvas) {
+            val b = bounds
+            val size = minOf(b.width(), b.height()) * 0.14f
+            val cx = b.centerX()
+            val cy = b.centerY()
+            val gap = size * 2.1f
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    val x = cx + dx * gap
+                    val y = cy + dy * gap
+                    canvas.drawRoundRect(x - size / 2, y - size / 2, x + size / 2, y + size / 2, size * 0.3f, size * 0.3f, paint)
+                }
+            }
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+    }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

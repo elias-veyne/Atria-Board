@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -61,6 +62,7 @@ import com.atria.board.font.FontEntry
 import com.atria.board.font.FontRepository
 import com.atria.board.font.ZipScanResult
 import com.atria.board.ime.ImeEventLog
+import com.atria.board.keyboard.UnicodeStyle
 import com.atria.board.prediction.PredictionProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -156,6 +158,8 @@ private fun AtriaApp(
     var predictionsEnabled by remember { mutableStateOf(PredictionSettings.predictionsEnabled(context)) }
     var flagUnknownWords by remember { mutableStateOf(PredictionSettings.flagUnknownWords(context)) }
     var overrideNoSuggestions by remember { mutableStateOf(PredictionSettings.overrideNoSuggestions(context)) }
+    var klipyKey by remember { mutableStateOf(KlipySettings.getKey(context)) }
+    var replaceImage by remember { mutableStateOf(KeyboardSettings.replaceTextWithImage(context)) }
 
     fun refreshFonts() {
         activeFontName = fontRepository.getActiveName()
@@ -213,6 +217,16 @@ private fun AtriaApp(
             predictionsEnabled = predictionsEnabled,
             flagUnknownWords = flagUnknownWords,
             overrideNoSuggestions = overrideNoSuggestions,
+            klipyKey = klipyKey,
+            replaceImage = replaceImage,
+            onKlipyKeyChange = { value ->
+                klipyKey = value
+                KlipySettings.setKey(context, value)
+            },
+            onToggleReplaceImage = { enabled ->
+                KeyboardSettings.setReplaceTextWithImage(context, enabled)
+                replaceImage = enabled
+            },
             onTogglePredictions = { enabled ->
                 PredictionSettings.setPredictionsEnabled(context, enabled)
                 predictionsEnabled = enabled
@@ -241,6 +255,11 @@ private fun AtriaApp(
             onImport = { importLauncher.launch(arrayOf("*/*")) },
             onSetActive = { name ->
                 fontRepository.setActiveFont(name)
+                refreshFonts()
+            },
+            outputStyleFor = { name -> fontRepository.getOutputStyle(name) },
+            onSetOutputStyle = { name, style ->
+                fontRepository.setOutputStyle(name, style)
                 refreshFonts()
             },
             onRename = { name, newDisplayName ->
@@ -317,6 +336,10 @@ private fun HomeScreen(
     predictionsEnabled: Boolean,
     flagUnknownWords: Boolean,
     overrideNoSuggestions: Boolean,
+    klipyKey: String,
+    replaceImage: Boolean,
+    onKlipyKeyChange: (String) -> Unit,
+    onToggleReplaceImage: (Boolean) -> Unit,
     onTogglePredictions: (Boolean) -> Unit,
     onToggleFlagUnknown: (Boolean) -> Unit,
     onToggleOverrideNoSuggestions: (Boolean) -> Unit,
@@ -406,6 +429,13 @@ private fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = replaceImage,
+                        onCheckedChange = onToggleReplaceImage
+                    )
+                    Text("Replace typed text with font image", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onManageLearnedWords) {
@@ -472,10 +502,48 @@ private fun HomeScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "KLIPY API key (GIFs & stickers)",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Create a key at partner.klipy.com. Stored only on this device and used only when you open the GIF/sticker panel.",
+                    fontSize = 13.sp,
+                    color = Color(0xFFB0B6BE)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                TextField(
+                    value = klipyKey,
+                    onValueChange = onKlipyKeyChange,
+                    label = { Text("KLIPY app key") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (klipyKey.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = { onKlipyKeyChange("") }) {
+                        Text("Clear key", color = Color(0xFFFF6B6B))
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "Privacy: Atria Board has no audio recording permission and no network access. Everything stays on your device.",
+            text = "Privacy: no microphone and no voice typing. No network requests are made unless you add a KLIPY key for GIFs and stickers. Fonts, predictions, learned words and emoji stay on your device.",
             fontSize = 13.sp,
             color = Color(0xFF8A9098)
         )
@@ -527,6 +595,8 @@ private fun FontsScreen(
     onBack: () -> Unit,
     onImport: () -> Unit,
     onSetActive: (String) -> Unit,
+    outputStyleFor: (String) -> UnicodeStyle,
+    onSetOutputStyle: (String, UnicodeStyle) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit
 ) {
@@ -561,7 +631,7 @@ private fun FontsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             Text(
-                text = "Fonts apply only to the keyboard UI",
+                text = "The imported font draws the keyboard. Its typing output style changes the characters sent to other apps (Unicode text styles, the way font keyboards work on Android).",
                 fontSize = 13.sp,
                 color = Color(0xFF8A9098)
             )
@@ -570,7 +640,9 @@ private fun FontsScreen(
                 FontRow(
                     entry = entry,
                     isActive = entry.name == activeFontName,
+                    outputStyle = outputStyleFor(entry.name),
                     onSetActive = { onSetActive(entry.name) },
+                    onSetOutputStyle = { style -> onSetOutputStyle(entry.name, style) },
                     onRename = { renameTarget = entry },
                     onDelete = { deleteTarget = entry }
                 )
@@ -627,10 +699,13 @@ private fun FontsScreen(
 private fun FontRow(
     entry: FontEntry,
     isActive: Boolean,
+    outputStyle: UnicodeStyle,
     onSetActive: () -> Unit,
+    onSetOutputStyle: (UnicodeStyle) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var styleDialog by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -650,6 +725,7 @@ private fun FontRow(
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
+        Text("Keyboard look", fontSize = 11.sp, color = Color(0xFF8A9098))
         FontPreviewText(
             text = SAMPLE_TEXT,
             typeface = entry.typeface,
@@ -659,11 +735,56 @@ private fun FontRow(
         )
         if (!entry.isDefault) {
             Spacer(modifier = Modifier.height(6.dp))
+            Text("Typed output: ${outputStyle.label}", fontSize = 11.sp, color = Color(0xFF8A9098))
+            FontPreviewText(
+                text = outputStyle.convert(SAMPLE_TEXT),
+                typeface = Typeface.DEFAULT,
+                modifier = Modifier.fillMaxWidth(),
+                fontSizeSp = 14f,
+                color = Color(0xFFC5CBD3)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { styleDialog = true }) { Text("Typing style") }
                 TextButton(onClick = onRename) { Text("Rename") }
                 TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFFFF6B6B)) }
             }
         }
+    }
+
+    if (styleDialog) {
+        AlertDialog(
+            onDismissRequest = { styleDialog = false },
+            title = { Text("Typed output style") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    for (style in UnicodeStyle.entries) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSetOutputStyle(style)
+                                    styleDialog = false
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (style == outputStyle) "● " else "○ ",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "${style.sample}  ${style.label}",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { styleDialog = false }) { Text("Done") } }
+        )
     }
 }
 

@@ -30,13 +30,6 @@ object PredictionProvider {
             Log.e(TAG, "Failed to load dictionary asset", e)
             ByteArray(0)
         }
-        val data = try {
-            DictionaryLoader.load(bytes)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse dictionary asset", e)
-            DictionaryData(emptyList(), IntArray(0), emptyList())
-        }
-
         val created = try {
             System.loadLibrary(LIB)
             val native = NativePredictionEngine(bytes, userDictionary)
@@ -44,6 +37,12 @@ object PredictionProvider {
             native
         } catch (e: Throwable) {
             Log.w(TAG, "Native engine unavailable, using Kotlin fallback", e)
+            val data = try {
+                DictionaryLoader.load(bytes)
+            } catch (parseError: Exception) {
+                Log.e(TAG, "Failed to parse dictionary asset", parseError)
+                DictionaryData(emptyList(), IntArray(0), emptyList())
+            }
             KotlinPredictionEngine(data, userDictionary)
         }
         engine = created

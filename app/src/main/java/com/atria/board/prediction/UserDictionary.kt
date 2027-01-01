@@ -3,6 +3,7 @@ package com.atria.board.prediction
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * On-device user dictionary. Never leaves the device.
@@ -18,6 +19,13 @@ class UserDictionary(context: Context) {
 
     @Volatile
     private var transitions: MutableMap<String, MutableMap<String, Int>> = HashMap()
+
+    private val saveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "atria-userdict-save").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var saveScheduled = false
 
     init {
         load()
@@ -50,18 +58,32 @@ class UserDictionary(context: Context) {
         }
     }
 
+    /** Coalesced off-main-thread persistence; avoids disk I/O on the IME UI thread. */
     @Synchronized
-    private fun save() {
-        try {
-            val sb = StringBuilder()
-            for ((w, c) in words) sb.append(w).append('\t').append(c).append('\n')
-            for ((a, next) in transitions) {
-                for ((b, c) in next) sb.append(a).append('\t').append(b).append('\t').append(c).append('\n')
+    private fun scheduleSave() {
+        if (saveScheduled) return
+        saveScheduled = true
+        saveExecutor.execute {
+            try {
+                Thread.sleep(150)
+                val snapshot = snapshotText()
+                saveScheduled = false
+                file.writeText(snapshot)
+            } catch (e: Exception) {
+                saveScheduled = false
+                Log.w(TAG, "save failed", e)
             }
-            file.writeText(sb.toString())
-        } catch (e: Exception) {
-            Log.w(TAG, "save failed", e)
         }
+    }
+
+    @Synchronized
+    private fun snapshotText(): String {
+        val sb = StringBuilder()
+        for ((w, c) in words) sb.append(w).append('\t').append(c).append('\n')
+        for ((a, next) in transitions) {
+            for ((b, c) in next) sb.append(a).append('\t').append(b).append('\t').append(c).append('\n')
+        }
+        return sb.toString()
     }
 
     @Synchronized
@@ -69,7 +91,7 @@ class UserDictionary(context: Context) {
         val w = normalize(word) ?: return 0
         val count = (words[w] ?: 0) + 1
         words[w] = count
-        save()
+        scheduleSave()
         return count
     }
 
@@ -79,7 +101,7 @@ class UserDictionary(context: Context) {
         val b = normalize(next) ?: return
         val map = transitions.getOrPut(a) { HashMap() }
         map[b] = (map[b] ?: 0) + 1
-        save()
+        scheduleSave()
     }
 
     fun wordCounts(): Map<String, Int> = words.toMap()
@@ -90,7 +112,7 @@ class UserDictionary(context: Context) {
     @Synchronized
     fun deleteWord(word: String): Boolean {
         val removed = words.remove(word) != null || transitions.remove(word) != null
-        if (removed) save()
+        if (removed) scheduleSave()
         return removed
     }
 
@@ -98,7 +120,7 @@ class UserDictionary(context: Context) {
     fun clearAll() {
         words.clear()
         transitions.clear()
-        save()
+        scheduleSave()
     }
 
     fun isLearned(word: String): Boolean = words.containsKey(normalize(word))

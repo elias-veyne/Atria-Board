@@ -8,7 +8,9 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.SparseIntArray
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -43,16 +45,15 @@ class KeyboardView @JvmOverloads constructor(
     // Layout
     private val keyRects = ArrayList<RectF>()
     private val keyRowIndex = ArrayList<Int>()
-    private val keyColIndex = ArrayList<Int>()
     private val flatKeys = ArrayList<Key>()
     private val rowTops = FloatArray(4)
     private val rowBottoms = FloatArray(4)
 
-    private val keyRadiusPx = dp(6f)
+    private val keyRadiusPx = dp(7f)
     private val keyHPad = dp(3f)
     private val keyVPad = dp(4f)
     private val labelTextSize = sp(20f)
-    private val specialTextSize = sp(16f)
+    private val specialTextSize = sp(15f)
     private val hintTextSize = sp(10f)
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -64,63 +65,28 @@ class KeyboardView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         color = theme.keyHint
         textSize = hintTextSize
+        typeface = Typeface.DEFAULT
+    }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.4f)
+        color = theme.keyText
+    }
+    private val emojiHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = theme.keyHint
+        textSize = sp(10f)
+        typeface = Typeface.DEFAULT
     }
 
-    // Touch state
-    private var pressedIndex: Int = -1
-    private var pressedPointerId: Int = -1
-    private var longPressFired: Boolean = false
-    private var repeatFiring: Boolean = false
+    // Multi-touch state (pointerId -> key index)
+    private val activePointers = SparseIntArray()
+    private val consumedPointers = HashMap<Int, Boolean>()
+    private val longPressRunnables = HashMap<Int, Runnable>()
+    private val repeatRunnables = HashMap<Int, Runnable>()
+    private var primaryPointerId = -1
 
     private val handler = Handler(Looper.getMainLooper())
-
-    private val longPressRunnable = Runnable {
-        val idx = pressedIndex
-        if (idx < 0 || idx >= flatKeys.size) return@Runnable
-        val key = flatKeys[idx]
-        when (key.action) {
-            KeyAction.BACKSPACE -> {
-                // start repeating
-                repeatFiring = true
-                handler.post(repeatRunnable)
-            }
-            KeyAction.CHARACTER -> {
-                val lp = key.longPressCode
-                if (lp != null) {
-                    longPressFired = true
-                    performHaptic()
-                    listener?.onCharacter(lp)
-                    if (shifted && !capsLocked) {
-                        shifted = false
-                        listener?.onShiftChanged(shifted, capsLocked)
-                        invalidate()
-                    }
-                }
-            }
-            KeyAction.COMMA -> {
-                longPressFired = true
-                performHaptic()
-                listener?.onCommaLongPress()
-            }
-            KeyAction.SWITCH_FONT -> {
-                longPressFired = true
-                performHaptic()
-                listener?.onOpenFontPicker()
-            }
-            else -> { /* no-op */ }
-        }
-    }
-
-    private val repeatRunnable = object : Runnable {
-        override fun run() {
-            if (!repeatFiring || pressedIndex < 0) return
-            val key = flatKeys.getOrNull(pressedIndex) ?: return
-            if (key.action == KeyAction.BACKSPACE) {
-                listener?.onBackspace()
-                handler.postDelayed(this, REPEAT_INTERVAL_MS)
-            }
-        }
-    }
 
     // Key preview popup
     private var previewIndex: Int = -1
@@ -137,6 +103,8 @@ class KeyboardView @JvmOverloads constructor(
         theme = newTheme
         textPaint.color = theme.keyText
         hintPaint.color = theme.keyHint
+        iconPaint.color = theme.keyText
+        emojiHintPaint.color = theme.keyHint
         previewPaint.color = theme.popupBackground
         previewTextPaint.color = theme.popupText
         invalidate()
@@ -182,8 +150,6 @@ class KeyboardView @JvmOverloads constructor(
 
     fun setKeyTypeface(typeface: Typeface) {
         keyTypeface = typeface
-        textPaint.typeface = typeface
-        previewTextPaint.typeface = typeface
         invalidate()
     }
 
@@ -191,7 +157,6 @@ class KeyboardView @JvmOverloads constructor(
         val opts = info?.imeOptions ?: 0
         setEnterLabel(KeyboardLayouts.enterLabel(opts))
 
-        // Auto-capitalize at sentence start only if field requests it.
         val inputType = info?.inputType ?: 0
         val capsMode = info?.initialCapsMode ?: 0
         val wantsCap = capsMode != 0 && (inputType and android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT
@@ -202,6 +167,7 @@ class KeyboardView @JvmOverloads constructor(
                 listener?.onShiftChanged(shifted, capsLocked)
             } else if (!wantsCap && shifted && !capsLocked) {
                 shifted = false
+                capsLocked = false
                 listener?.onShiftChanged(shifted, capsLocked)
             }
         }
@@ -217,7 +183,6 @@ class KeyboardView @JvmOverloads constructor(
         flatKeys.clear()
         keyRects.clear()
         keyRowIndex.clear()
-        keyColIndex.clear()
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
@@ -241,7 +206,6 @@ class KeyboardView @JvmOverloads constructor(
                 flatKeys.add(key)
                 keyRects.add(rect)
                 keyRowIndex.add(r)
-                keyColIndex.add(c)
                 x += kw
             }
         }
@@ -254,7 +218,7 @@ class KeyboardView @JvmOverloads constructor(
         for (i in 0 until count) {
             val key = flatKeys[i]
             val rect = keyRects[i]
-            val pressed = (i == pressedIndex)
+            val pressed = activePointers.containsValue(i)
 
             keyPaint.color = when {
                 key.action == KeyAction.ENTER -> theme.keyAccent
@@ -266,29 +230,42 @@ class KeyboardView @JvmOverloads constructor(
             canvas.drawRoundRect(rect, keyRadiusPx, keyRadiusPx, keyPaint)
 
             val label = displayLabel(key)
+            val useImportedFont = key.action == KeyAction.CHARACTER ||
+                key.action == KeyAction.COMMA || key.action == KeyAction.PERIOD ||
+                key.action == KeyAction.SPACE
+            textPaint.typeface = if (useImportedFont) keyTypeface else Typeface.DEFAULT
             textPaint.textSize = if (key.isSpecial || key.action == KeyAction.SPACE) specialTextSize else labelTextSize
             textPaint.color = if (key.action == KeyAction.ENTER) theme.keyboardBackground else theme.keyText
-            textPaint.typeface = keyTypeface
 
-            // Shift indicator
             if (key.action == KeyAction.SHIFT) {
-                val indicatorColor = when {
+                textPaint.color = when {
                     capsLocked -> theme.keyAccent
                     shifted -> theme.keyText
                     else -> theme.keyHint
                 }
-                textPaint.color = indicatorColor
+            }
+            if (key.action == KeyAction.SWITCH_FONT) {
+                drawFontsGlobe(canvas, rect)
+            } else {
+                val drawn = if (key.action == KeyAction.SPACE) {
+                    TextUtils.ellipsize(
+                        label, textPaint, rect.width() - dp(16f), TextUtils.TruncateAt.END
+                    ).toString()
+                } else label
+                val cx = rect.centerX()
+                val textY = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+                canvas.drawText(drawn, cx, textY, textPaint)
             }
 
-            val cx = rect.centerX()
-            val textY = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, cx, textY, textPaint)
-
-            // long-press hint
+            // Long-press digit hints (top-right, Gboard style)
             val hint = key.longPressLabel
             if (hint != null && mode == KeyboardMode.LETTERS) {
-                hintPaint.typeface = keyTypeface
-                canvas.drawText(hint, rect.right - dp(8f), rect.top + dp(12f), hintPaint)
+                canvas.drawText(hint, rect.right - dp(9f), rect.top + dp(13f), hintPaint)
+            }
+            // Comma key hints that a 1-second hold opens emojis
+            if (key.action == KeyAction.COMMA && mode == KeyboardMode.LETTERS) {
+                emojiHintPaint.color = theme.keyHint
+                canvas.drawText("☺", rect.right - dp(10f), rect.bottom - dp(6f), emojiHintPaint)
             }
         }
 
@@ -312,141 +289,195 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun shouldShowPreview(key: Key): Boolean {
-        return when (key.action) {
-            KeyAction.CHARACTER, KeyAction.COMMA, KeyAction.PERIOD -> true
-            else -> false
-        }
+    /** Globe-style icon in the language-switch slot, signalling the font switcher. */
+    private fun drawFontsGlobe(canvas: Canvas, rect: RectF) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val r = min(rect.width(), rect.height()) * 0.27f
+        iconPaint.color = theme.keyText
+        canvas.drawCircle(cx, cy, r, iconPaint)
+        canvas.drawOval(cx - r * 0.45f, cy - r, cx + r * 0.45f, cy + r, iconPaint)
+        canvas.drawLine(cx - r, cy, cx + r, cy, iconPaint)
+        textPaint.typeface = Typeface.DEFAULT
+        textPaint.textSize = sp(10f)
+        textPaint.color = theme.keyAccent
+        canvas.drawText("Aa", cx, cy + r + sp(11f), textPaint)
     }
 
-    private fun displayLabel(key: Key): String {
-        return when (key.action) {
-            KeyAction.SPACE -> spaceLabel
-            KeyAction.ENTER -> enterLabel
-            KeyAction.SHIFT -> if (capsLocked) "⇪" else "⇧"
-            KeyAction.CHARACTER -> {
-                if (mode == KeyboardMode.LETTERS && (shifted || capsLocked)) key.label.uppercase() else key.label
-            }
-            else -> key.label
-        }
+    private fun shouldShowPreview(key: Key): Boolean = when (key.action) {
+        KeyAction.CHARACTER, KeyAction.COMMA, KeyAction.PERIOD -> true
+        else -> false
     }
+
+    private fun displayLabel(key: Key): String = when (key.action) {
+        KeyAction.SPACE -> spaceLabel
+        KeyAction.ENTER -> enterLabel
+        KeyAction.SHIFT -> if (capsLocked) "⇪" else "⇧"
+        KeyAction.SWITCH_FONT -> ""
+        KeyAction.CHARACTER -> {
+            if (mode == KeyboardMode.LETTERS && (shifted || capsLocked)) key.label.uppercase() else key.label
+        }
+        else -> key.label
+    }
+
+    // --- Multi-touch handling ---
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pressedPointerId = event.getPointerId(0)
-                handleDown(event.x, event.y)
+                primaryPointerId = event.getPointerId(0)
+                handlePointerDown(primaryPointerId, event.getX(0), event.getY(0))
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // Ignore extra pointers for simplicity; single-touch keyboard.
+                val index = event.actionIndex
+                val id = event.getPointerId(index)
+                handlePointerDown(id, event.getX(index), event.getY(index))
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val idx = event.findPointerIndex(pressedPointerId)
-                if (idx < 0) return true
-                val x = event.getX(idx)
-                val y = event.getY(idx)
-                handleMove(x, y)
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    if (activePointers.get(id, -1) >= 0) {
+                        handlePointerMove(id, event.getX(i), event.getY(i))
+                    }
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val idx = event.findPointerIndex(pressedPointerId)
-                if (idx < 0) {
-                    handleUp(event.x, event.y)
-                } else {
-                    handleUp(event.getX(idx), event.getY(idx))
-                }
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                cancelTouch()
+                val index = event.actionIndex
+                val id = event.getPointerId(index)
+                handlePointerUp(id, event.getX(index), event.getY(index))
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                val ptrIdx = event.actionIndex
-                if (event.getPointerId(ptrIdx) == pressedPointerId) {
-                    handleUp(event.getX(ptrIdx), event.getY(ptrIdx))
-                }
+                val index = event.actionIndex
+                val id = event.getPointerId(index)
+                handlePointerUp(id, event.getX(index), event.getY(index))
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelAllPointers()
                 return true
             }
         }
         return super.onTouchEvent(event)
     }
 
-    private fun handleDown(x: Float, y: Float) {
+    private fun handlePointerDown(id: Int, x: Float, y: Float) {
         val idx = findKeyIndex(x, y)
-        pressedIndex = idx
-        previewIndex = idx
-        longPressFired = false
-        repeatFiring = false
-        handler.removeCallbacks(longPressRunnable)
-        handler.removeCallbacks(repeatRunnable)
-        if (idx >= 0) {
-            performHaptic()
-            val key = flatKeys[idx]
-            if (key.action == KeyAction.BACKSPACE) {
-                // Immediate delete on down
+        activePointers.put(id, idx)
+        consumedPointers[id] = false
+        cancelTimers(id)
+        if (id == primaryPointerId) previewIndex = idx
+        val key = flatKeys.getOrNull(idx) ?: run { invalidate(); return }
+        performHaptic()
+        when (key.action) {
+            KeyAction.BACKSPACE -> {
                 listener?.onBackspace()
-                handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
-            } else if (key.action == KeyAction.COMMA) {
-                handler.postDelayed(longPressRunnable, COMMA_LONG_PRESS_MS)
-            } else if (key.action == KeyAction.CHARACTER || key.action == KeyAction.SWITCH_FONT) {
-                handler.postDelayed(longPressRunnable, LONG_PRESS_MS)
+                scheduleLongPress(id, LONG_PRESS_MS)
             }
+            KeyAction.COMMA -> scheduleLongPress(id, COMMA_LONG_PRESS_MS)
+            KeyAction.CHARACTER, KeyAction.SWITCH_FONT -> scheduleLongPress(id, LONG_PRESS_MS)
+            else -> { /* no long press */ }
         }
         invalidate()
     }
 
-    private fun handleMove(x: Float, y: Float) {
+    private fun handlePointerMove(id: Int, x: Float, y: Float) {
         val idx = findKeyIndex(x, y)
-        if (idx != pressedIndex) {
-            // Moved off key: cancel long-press/repeat but keep tracking (simple behavior: cancel)
-            if (pressedIndex >= 0) {
-                handler.removeCallbacks(longPressRunnable)
-                repeatFiring = false
-                handler.removeCallbacks(repeatRunnable)
-            }
-            pressedIndex = idx
-            previewIndex = idx
-            longPressFired = true // prevent commit on up if we slid off original key
+        val prev = activePointers.get(id, -1)
+        if (idx != prev) {
+            // Sliding to another key cancels long-press/repeat but still commits
+            // the final key on release (no dropped keystrokes).
+            cancelTimers(id)
+            activePointers.put(id, idx)
+            if (id == primaryPointerId) previewIndex = idx
             invalidate()
         }
     }
 
-    private fun handleUp(x: Float, y: Float) {
-        val idx = pressedIndex
-        val wasLongPress = longPressFired
-        val wasRepeating = repeatFiring
-        handler.removeCallbacks(longPressRunnable)
-        repeatFiring = false
-        handler.removeCallbacks(repeatRunnable)
-        pressedIndex = -1
-        previewIndex = -1
-        pressedPointerId = -1
-        invalidate()
-
-        if (idx < 0 || idx >= flatKeys.size) return
-        if (wasLongPress || wasRepeating) {
-            // Long press or repeat already handled.
-            // For backspace, initial down already fired one delete; repeats handled separately.
-            // Do nothing on up.
-            if (flatKeys[idx].action == KeyAction.BACKSPACE) return
-            return
+    private fun handlePointerUp(id: Int, x: Float, y: Float) {
+        val idx = activePointers.get(id, -1)
+        val consumed = consumedPointers[id] == true
+        cancelTimers(id)
+        activePointers.delete(id)
+        consumedPointers.remove(id)
+        if (id == primaryPointerId) {
+            primaryPointerId = if (activePointers.size() > 0) activePointers.keyAt(0) else -1
+            previewIndex = if (primaryPointerId >= 0) activePointers.get(primaryPointerId, -1) else -1
         }
-        val key = flatKeys[idx]
-        commitKey(key)
+        invalidate()
+        if (idx >= 0 && !consumed) {
+            flatKeys.getOrNull(idx)?.let { commitKey(it) }
+        }
     }
 
-    private fun cancelTouch() {
-        handler.removeCallbacks(longPressRunnable)
-        repeatFiring = false
-        handler.removeCallbacks(repeatRunnable)
-        pressedIndex = -1
+    private fun cancelAllPointers() {
+        for (i in 0 until activePointers.size()) cancelTimers(activePointers.keyAt(i))
+        activePointers.clear()
+        consumedPointers.clear()
         previewIndex = -1
-        pressedPointerId = -1
-        longPressFired = false
+        primaryPointerId = -1
         invalidate()
+    }
+
+    private fun scheduleLongPress(id: Int, delay: Long) {
+        cancelTimers(id)
+        val runnable = Runnable {
+            val keyIndex = activePointers.get(id, -1)
+            val key = flatKeys.getOrNull(keyIndex) ?: return@Runnable
+            when (key.action) {
+                KeyAction.BACKSPACE -> {
+                    consumedPointers[id] = true
+                    startRepeat(id)
+                }
+                KeyAction.COMMA -> {
+                    consumedPointers[id] = true
+                    performHaptic()
+                    listener?.onCommaLongPress()
+                }
+                KeyAction.CHARACTER -> {
+                    val lp = key.longPressCode
+                    if (lp != null) {
+                        consumedPointers[id] = true
+                        performHaptic()
+                        listener?.onCharacter(lp)
+                        if (shifted && !capsLocked) {
+                            shifted = false
+                            listener?.onShiftChanged(shifted, capsLocked)
+                            invalidate()
+                        }
+                    }
+                }
+                KeyAction.SWITCH_FONT -> {
+                    consumedPointers[id] = true
+                    performHaptic()
+                    listener?.onOpenFontPicker()
+                }
+                else -> { /* no-op */ }
+            }
+        }
+        longPressRunnables[id] = runnable
+        handler.postDelayed(runnable, delay)
+    }
+
+    private fun startRepeat(id: Int) {
+        val runnable = object : Runnable {
+            override fun run() {
+                val keyIndex = activePointers.get(id, -1)
+                if (keyIndex < 0 || flatKeys.getOrNull(keyIndex)?.action != KeyAction.BACKSPACE) return
+                listener?.onBackspace()
+                handler.postDelayed(this, REPEAT_INTERVAL_MS)
+            }
+        }
+        repeatRunnables[id] = runnable
+        handler.postDelayed(runnable, REPEAT_INTERVAL_MS)
+    }
+
+    private fun cancelTimers(id: Int) {
+        longPressRunnables.remove(id)?.let { handler.removeCallbacks(it) }
+        repeatRunnables.remove(id)?.let { handler.removeCallbacks(it) }
     }
 
     private fun commitKey(key: Key) {
@@ -459,36 +490,16 @@ class KeyboardView @JvmOverloads constructor(
                     listener?.onShiftChanged(shifted, capsLocked)
                 }
             }
-            KeyAction.BACKSPACE -> {
-                // already handled on down; no-op here
-            }
-            KeyAction.SPACE -> {
-                listener?.onSpace()
-            }
-            KeyAction.ENTER -> {
-                listener?.onEnter()
-            }
-            KeyAction.SHIFT -> {
-                handleShiftTap()
-            }
-            KeyAction.MODE_SYMBOLS -> {
-                setKeyboardMode(KeyboardMode.SYMBOLS_1)
-            }
-            KeyAction.MODE_SYMBOLS_MORE -> {
-                setKeyboardMode(KeyboardMode.SYMBOLS_2)
-            }
-            KeyAction.MODE_LETTERS -> {
-                setKeyboardMode(KeyboardMode.LETTERS)
-            }
-            KeyAction.SWITCH_FONT -> {
-                listener?.onSwitchFont()
-            }
-            KeyAction.COMMA -> {
-                listener?.onCharacter(",")
-            }
-            KeyAction.PERIOD -> {
-                listener?.onCharacter(".")
-            }
+            KeyAction.BACKSPACE -> { /* already handled on down */ }
+            KeyAction.SPACE -> listener?.onSpace()
+            KeyAction.ENTER -> listener?.onEnter()
+            KeyAction.SHIFT -> handleShiftTap()
+            KeyAction.MODE_SYMBOLS -> setKeyboardMode(KeyboardMode.SYMBOLS_1)
+            KeyAction.MODE_SYMBOLS_MORE -> setKeyboardMode(KeyboardMode.SYMBOLS_2)
+            KeyAction.MODE_LETTERS -> setKeyboardMode(KeyboardMode.LETTERS)
+            KeyAction.SWITCH_FONT -> listener?.onSwitchFont()
+            KeyAction.COMMA -> listener?.onCharacter(",")
+            KeyAction.PERIOD -> listener?.onCharacter(".")
         }
     }
 
@@ -513,12 +524,10 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun findKeyIndex(x: Float, y: Float): Int {
-        // Find row by y (linear scan over 4 rows)
         val count = flatKeys.size
         for (i in 0 until count) {
             if (keyRects[i].contains(x, y)) return i
         }
-        // Fallback: nearest in same row band
         var row = -1
         for (r in 0 until rows.size) {
             if (y >= rowTops[r] && y < rowBottoms[r]) {
@@ -526,12 +535,7 @@ class KeyboardView @JvmOverloads constructor(
                 break
             }
         }
-        if (row < 0) {
-            row = when {
-                y < rowTops[0] -> 0
-                else -> rows.size - 1
-            }
-        }
+        if (row < 0) row = if (y < rowTops[0]) 0 else rows.size - 1
         var best = -1
         var bestDist = Float.MAX_VALUE
         for (i in 0 until count) {
@@ -566,8 +570,7 @@ class KeyboardView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        handler.removeCallbacks(longPressRunnable)
-        handler.removeCallbacks(repeatRunnable)
+        cancelAllPointers()
     }
 
     companion object {
